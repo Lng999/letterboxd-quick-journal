@@ -33,11 +33,21 @@ def _parse_int(value: str | None, default: int) -> int:
         return default
 
 
+def _env_or_default(name: str, default: str) -> str:
+    """Env değişkeni tanımlı değilse `default`; tanımlıysa (boş olsa bile) kırpılmış değeri döndürür."""
+    value = os.getenv(name)
+    return default if value is None else value.strip()
+
+
 def _resolve_path(value: str | None, default: str) -> Path:
     path = Path((value or "").strip() or default).expanduser()
     if not path.is_absolute():
         path = REPO_ROOT / path
     return path
+
+
+DEFAULT_CDP_URL = "http://localhost:9222"
+DEFAULT_BRAVE_PATH = "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
 
 
 @dataclass(frozen=True)
@@ -50,10 +60,18 @@ class Settings:
     port: int = 8000
     # Faz 2: tarayıcı profili + oturum dosyaları (git'e GİRMEZ). Testler AUTH_DIR ile geçici klasöre yönlendirir.
     auth_dir: Path = REPO_ROOT / "auth"
+    # Faz 4: kullanıcının GERÇEK Brave tarayıcısına CDP ile bağlan (Cloudflare managed challenge'ı
+    # yalnızca gerçek tarayıcı geçiyor). Boş bırakılırsa eski launch_persistent_context yoluna düşülür.
+    cdp_url: str = DEFAULT_CDP_URL
+    brave_path: str = DEFAULT_BRAVE_PATH
 
     @property
     def tmdb_configured(self) -> bool:
         return bool(self.tmdb_api_key)
+
+    @property
+    def cdp_enabled(self) -> bool:
+        return bool(self.cdp_url)
 
 
 def get_settings() -> Settings:
@@ -65,4 +83,8 @@ def get_settings() -> Settings:
         db_path=_resolve_path(os.getenv("DB_PATH"), "journal.db"),
         port=_parse_int(os.getenv("PORT"), 8000),
         auth_dir=_resolve_path(os.getenv("AUTH_DIR"), "auth"),
+        # Env değişkeni HİÇ tanımlı değilse varsayılan CDP adresi; boş string olarak tanımlıysa
+        # (LETTERBOXD_CDP_URL=) CDP kapatılır ve eski launch yoluna düşülür.
+        cdp_url=_env_or_default("LETTERBOXD_CDP_URL", DEFAULT_CDP_URL),
+        brave_path=_env_or_default("BRAVE_PATH", DEFAULT_BRAVE_PATH),
     )

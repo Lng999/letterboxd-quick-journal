@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
-@pytest.mark.parametrize("script", ["login.py", "inspect_form.py"])
+@pytest.mark.parametrize("script", ["login.py", "inspect_form.py", "start_browser.py"])
 def test_help_runs_without_browser(script):
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / script), "--help"],
@@ -27,6 +27,29 @@ def test_login_script_never_handles_credentials():
     assert "fill(" not in text and "type(" not in text
     # Tek izinli geçiş: açıklama yorumu.
     assert text.count("şifre") == 1 and "(şifre istenmez)" in text
+
+
+def test_start_browser_builds_command_without_launching(monkeypatch):
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "http://localhost:9222")
+    monkeypatch.setenv("BRAVE_PATH", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import importlib
+
+        import start_browser
+
+        importlib.reload(start_browser)
+    finally:
+        sys.path.pop(0)
+    args = start_browser.parse_args([])
+    assert args.port == 9222
+    cmd = start_browser.build_command(args, Path("/tmp/auth/brave-cdp"), "https://letterboxd.com/sign-in/")
+    assert cmd[0] == "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+    assert "--remote-debugging-port=9222" in cmd
+    assert "--user-data-dir=/tmp/auth/brave-cdp" in cmd
+    assert cmd[-1] == "https://letterboxd.com/sign-in/"
+    assert start_browser._port_from_cdp_url("http://localhost:9333") == 9333
+    assert start_browser._port_from_cdp_url("not-a-url") == 9222
 
 
 def test_inspect_form_build_entry_validates():

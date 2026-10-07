@@ -255,3 +255,196 @@ async def test_save_rejected_with_4xx_is_plain_letterboxd_error(isolated_auth):
         await client._save_and_verify(page, film_slug="film", film_lid="abc")
     assert not isinstance(info.value, lb.SaveUnverified)
     assert "HTTP 400" in str(info.value)
+
+
+# --- CDP modu: gerçek Brave'e connect_over_cdp (Playwright başlatılmadan, sahte pw ile) ----------
+
+
+class _CountZeroLocator:
+    async def count(self):
+        return 0
+
+
+class _FakeLivePage:
+    def __init__(self, person=None):
+        self.closed = False
+        self.default_timeout = None
+        self._person = person if person is not None else {"loggedIn": True, "username": "Lng999"}
+        self.goto_urls = []
+
+    def set_default_timeout(self, ms):
+        self.default_timeout = ms
+
+    async def goto(self, url, **kwargs):
+        self.goto_urls.append(url)
+
+    async def title(self):
+        return "Letterboxd • Social film discovery"
+
+    def locator(self, selector):
+        return _CountZeroLocator()
+
+    async def evaluate(self, js, *args):
+        return self._person
+
+    async def wait_for_load_state(self, *args, **kwargs):
+        return None
+
+    async def close(self):
+        self.closed = True
+
+
+class _FakeCDPContext:
+    def __init__(self, pages=None):
+        self.pages = list(pages or [])
+        self.new_pages = []
+        self.closed = False
+
+    async def new_page(self):
+        page = _FakeLivePage()
+        self.new_pages.append(page)
+        self.pages.append(page)
+        return page
+
+    async def close(self):
+        self.closed = True
+
+
+class _FakeCDPBrowser:
+    def __init__(self, contexts):
+        self.contexts = list(contexts)
+        self.new_contexts = 0
+        self.closed = False
+
+    async def new_context(self):
+        self.new_contexts += 1
+        ctx = _FakeCDPContext()
+        self.contexts.append(ctx)
+        return ctx
+
+    async def close(self):
+        self.closed = True
+
+
+class _FakeChromium:
+    def __init__(self, *, browser=None, error=None):
+        self._browser = browser
+        self._error = error
+        self.connect_calls = []
+
+    async def connect_over_cdp(self, url):
+        self.connect_calls.append(url)
+        if self._error is not None:
+            raise self._error
+        return self._browser
+
+
+class _FakePW:
+    def __init__(self, chromium):
+        self.chromium = chromium
+
+
+class _FakeAsyncPlaywrightCM:
+    def __init__(self, pw):
+        self._pw = pw
+
+    async def __aenter__(self):
+        return self._pw
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def test_cdp_settings_defaults_and_override(monkeypatch):
+    from app.config import DEFAULT_BRAVE_PATH, DEFAULT_CDP_URL, get_settings
+
+    monkeypatch.delenv("LETTERBOXD_CDP_URL", raising=False)
+    monkeypatch.delenv("BRAVE_PATH", raising=False)
+    s = get_settings()
+    assert s.cdp_url == DEFAULT_CDP_URL and s.cdp_enabled is True
+    assert s.brave_path == DEFAULT_BRAVE_PATH
+    # Boş string → CDP kapalı (eski launch yoluna düşülür).
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "")
+    assert get_settings().cdp_enabled is False
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "http://127.0.0.1:9333")
+    assert get_settings().cdp_url == "http://127.0.0.1:9333"
+
+
+def test_client_picks_up_cdp_from_settings(isolated_auth, monkeypatch):
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "http://localhost:9222")
+    c = lb.LetterboxdClient(auth_dir=isolated_auth)
+    assert c.cdp_enabled is True and c.cdp_url == "http://localhost:9222"
+    # Açık override boş string → CDP kapalı.
+    c2 = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="")
+    assert c2.cdp_enabled is False
+
+
+async def test_page_session_cdp_reuses_context_and_closes_only_page(isolated_auth):
+    ctx = _FakeCDPContext()
+    browser = _FakeCDPBrowser([ctx])
+    pw = _FakePW(_FakeChromium(browser=browser))
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    async with client._page_session(pw) as page:
+        assert page is ctx.new_pages[0]
+    assert pw.chromium.connect_calls == ["http://localhost:9222"]
+    assert browser.new_contexts == 0  # mevcut context yeniden kullanıldı, yenisi açılmadı
+    assert ctx.new_pages[0].closed is True  # yalnızca kendi açtığımız sekme kapandı
+    assert ctx.closed is False  # kullanıcının context'i kapatılmadı
+    assert browser.closed is True  # CDP bağlantısı koparıldı (Brave kapanmaz)
+
+
+async def test_page_session_cdp_connect_failure_raises_browser_not_running(isolated_auth):
+    import pytest
+    from playwright.async_api import Error as PlaywrightError
+
+    pw = _FakePW(_FakeChromium(error=PlaywrightError("connect ECONNREFUSED 127.0.0.1:9222")))
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    with pytest.raises(lb.BrowserNotRunning) as info:
+        async with client._page_session(pw):
+            pass
+    assert str(info.value) == "Tarayıcı açık değil, python scripts/start_browser.py çalıştır."
+    assert issubclass(lb.BrowserNotRunning, lb.LetterboxdError)
+
+
+async def test_page_session_launch_fallback_when_cdp_disabled(isolated_auth):
+    ctx = _FakeCDPContext(pages=[_FakeLivePage()])
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="")
+    assert client.cdp_enabled is False
+
+    async def fake_launch(pw, **kwargs):
+        return ctx
+
+    client.launch_context = fake_launch  # type: ignore[assignment]
+    chromium = _FakeChromium()  # connect_over_cdp çağrılmamalı
+    pw = _FakePW(chromium)
+    async with client._page_session(pw) as page:
+        assert page is ctx.pages[0]
+    assert chromium.connect_calls == []  # CDP yolu kullanılmadı
+    assert ctx.closed is True  # launch yolunda context kapatılır
+
+
+async def test_check_session_live_cdp_reports_logged_in(isolated_auth, monkeypatch):
+    ctx = _FakeCDPContext()
+    browser = _FakeCDPBrowser([ctx])
+    pw = _FakePW(_FakeChromium(browser=browser))
+    monkeypatch.setattr(
+        "playwright.async_api.async_playwright", lambda: _FakeAsyncPlaywrightCM(pw)
+    )
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    st = await client.check_session_live()
+    assert st.ok is True and st.username == "Lng999" and st.detail is None
+    assert browser.closed is True and ctx.closed is False
+    assert ctx.new_pages[0].goto_urls == [S.HOME_URL]
+
+
+async def test_check_session_live_cdp_browser_not_running(isolated_auth, monkeypatch):
+    from playwright.async_api import Error as PlaywrightError
+
+    pw = _FakePW(_FakeChromium(error=PlaywrightError("connect ECONNREFUSED")))
+    monkeypatch.setattr(
+        "playwright.async_api.async_playwright", lambda: _FakeAsyncPlaywrightCM(pw)
+    )
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    st = await client.check_session_live()
+    assert st.ok is False
+    assert st.detail == "Tarayıcı açık değil, python scripts/start_browser.py çalıştır."

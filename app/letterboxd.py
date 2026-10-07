@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -30,6 +31,7 @@ FILM_NOT_FOUND_MESSAGE = "Film Letterboxd'da bulunamadı. \"Letterboxd'da aç\" 
 CLOUDFLARE_MESSAGE = "Cloudflare doğrulaması engelledi; HEADLESS=false ile dene."
 PROFILE_LOCKED_MESSAGE = "Tarayıcı profili kullanımda; sunucuyu durdurup tekrar dene."
 BROWSER_MISSING_MESSAGE = "Chromium kurulu değil. Şunu çalıştır: .venv/bin/playwright install chromium"
+BROWSER_NOT_RUNNING_MESSAGE = "Tarayıcı açık değil, python scripts/start_browser.py çalıştır."
 NO_SESSION_FILE_MESSAGE = "Oturum dosyası yok. python scripts/login.py çalıştır."
 SAVE_UNVERIFIED_MESSAGE = (
     "Kayıt gönderildi ama sonuç doğrulanamadı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene."
@@ -83,6 +85,13 @@ class CloudflareBlocked(LetterboxdError):
 
 class ProfileLocked(LetterboxdError):
     def __init__(self, message: str = PROFILE_LOCKED_MESSAGE) -> None:
+        super().__init__(message)
+
+
+class BrowserNotRunning(LetterboxdError):
+    """CDP modunda kullanıcının Brave tarayıcısına bağlanılamadı (debug portu kapalı)."""
+
+    def __init__(self, message: str = BROWSER_NOT_RUNNING_MESSAGE) -> None:
         super().__init__(message)
 
 
@@ -277,13 +286,25 @@ def _translate_launch_error(exc: Exception) -> LetterboxdError | None:
 class LetterboxdClient:
     """Kalıcı profil ile tek seferlik tarayıcı işleri. Eşzamanlılık kilidi çağıran tarafta (LogWorker.lock)."""
 
-    def __init__(self, *, auth_dir: Path | None = None, headless: bool | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        auth_dir: Path | None = None,
+        headless: bool | None = None,
+        cdp_url: str | None = None,
+    ) -> None:
         settings = get_settings()
         self.auth_dir = Path(auth_dir) if auth_dir is not None else settings.auth_dir
         self.headless = settings.headless if headless is None else headless
+        # CDP modu: boş/None olmayan bir adres → kullanıcının gerçek Brave'ine connect_over_cdp ile bağlan.
+        self.cdp_url = settings.cdp_url if cdp_url is None else cdp_url
 
     def __repr__(self) -> str:
-        return f"LetterboxdClient(headless={self.headless})"
+        return f"LetterboxdClient(headless={self.headless}, cdp={bool(self.cdp_url)})"
+
+    @property
+    def cdp_enabled(self) -> bool:
+        return bool(self.cdp_url)
 
     @property
     def paths(self) -> dict[str, Path]:
@@ -309,6 +330,58 @@ class LetterboxdClient:
             if translated is not None:
                 raise translated from None
             raise
+
+    async def connect_cdp(self, pw: Any) -> Any:
+        """Kullanıcının çalışan Brave'ine CDP ile bağlanır. Yeni tarayıcı/profil AÇMAZ.
+
+        Bağlanılamazsa (debug portu kapalı) BrowserNotRunning yükseltilir — gerçek tarayıcıyı
+        kullanıcı `scripts/start_browser.py` ile açmalı; sessizce launch yoluna düşülmez.
+        """
+        from playwright.async_api import Error as PlaywrightError
+
+        try:
+            return await pw.chromium.connect_over_cdp(self.cdp_url)
+        except PlaywrightError as exc:
+            log.info("CDP bağlantısı kurulamadı (%s)", type(exc).__name__)
+            raise BrowserNotRunning() from None
+
+    @asynccontextmanager
+    async def _page_session(self, pw: Any):
+        """İş için tek bir `page` sağlar ve işi bitince SADECE o page'i (ve CDP modunda bağlantıyı) kapatır.
+
+        - CDP modu: kullanıcının Brave'ine bağlan, mevcut context'i (contexts[0]) YENİDEN KULLAN,
+          yeni bir sekme (ctx.new_page) aç. Çıkışta yalnızca açtığımız sekmeyi kapatırız; `browser.close()`
+          sadece CDP bağlantısını koparır — gerçek Brave ve kullanıcının pencereleri/sekmeleri açık kalır.
+        - CDP kapalıysa (cdp_url boş): eski kalıcı profil (launch_persistent_context) yoluna düşülür.
+        """
+        if self.cdp_enabled:
+            browser = await self.connect_cdp(pw)
+            page = None
+            try:
+                contexts = browser.contexts
+                context = contexts[0] if contexts else await browser.new_context()
+                page = await context.new_page()
+                yield page
+            finally:
+                if page is not None:
+                    try:
+                        await page.close()  # yalnızca kendi açtığımız sekme
+                    except Exception:
+                        pass
+                try:
+                    await browser.close()  # CDP bağlantısını koparır; Brave kapanmaz
+                except Exception:
+                    pass
+        else:
+            context = await self.launch_context(pw)
+            try:
+                page = context.pages[0] if context.pages else await context.new_page()
+                yield page
+            finally:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
 
     @staticmethod
     async def _is_cloudflare(page: Any) -> bool:
@@ -427,36 +500,29 @@ class LetterboxdClient:
 
         step_ref = ["tarayıcı başlatma"]
         async with async_playwright() as pw:
-            context = await self.launch_context(pw)
-            page = None
-            try:
-                page = context.pages[0] if context.pages else await context.new_page()
+            async with self._page_session(pw) as page:
                 page.set_default_timeout(MODAL_TIMEOUT_MS)
-                step_ref[0] = "film sayfası"
-                return await self._fill_and_save(page, entry, dry_run=dry_run, step_ref=step_ref)
-            except PlaywrightTimeoutError:
-                await self._dump_debug(page, dry_run)
-                if step_ref[0] == SAVE_STEP:
-                    raise SaveUnverified() from None
-                raise LetterboxdError(
-                    f"Letterboxd sayfası beklenen sürede yanıt vermedi (adım: {step_ref[0]}). "
-                    f"HEADLESS=false ile dene; ekran görüntüsü: auth/{ERROR_SCREENSHOT}."
-                ) from None
-            except LetterboxdError:
-                await self._dump_debug(page, dry_run)
-                raise
-            except Exception as exc:
-                if step_ref[0] != SAVE_STEP:
-                    raise
-                # Save'e basıldıktan sonraki her beklenmedik hata belirsizdir (kayıt yazılmış olabilir).
-                log.warning("Kaydetme adımında %s; sonuç belirsiz", type(exc).__name__)
-                await self._dump_debug(page, dry_run)
-                raise SaveUnverified() from None
-            finally:
                 try:
-                    await context.close()
-                except Exception:
-                    pass
+                    step_ref[0] = "film sayfası"
+                    return await self._fill_and_save(page, entry, dry_run=dry_run, step_ref=step_ref)
+                except PlaywrightTimeoutError:
+                    await self._dump_debug(page, dry_run)
+                    if step_ref[0] == SAVE_STEP:
+                        raise SaveUnverified() from None
+                    raise LetterboxdError(
+                        f"Letterboxd sayfası beklenen sürede yanıt vermedi (adım: {step_ref[0]}). "
+                        f"HEADLESS=false ile dene; ekran görüntüsü: auth/{ERROR_SCREENSHOT}."
+                    ) from None
+                except LetterboxdError:
+                    await self._dump_debug(page, dry_run)
+                    raise
+                except Exception as exc:
+                    if step_ref[0] != SAVE_STEP:
+                        raise
+                    # Save'e basıldıktan sonraki her beklenmedik hata belirsizdir (kayıt yazılmış olabilir).
+                    log.warning("Kaydetme adımında %s; sonuç belirsiz", type(exc).__name__)
+                    await self._dump_debug(page, dry_run)
+                    raise SaveUnverified() from None
 
     async def _fill_and_save(self, page: Any, entry: Entry, *, dry_run: bool, step_ref: list[str]) -> dict:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -653,17 +719,10 @@ class LetterboxdClient:
 
         try:
             async with async_playwright() as pw:
-                context = await self.launch_context(pw)
-                try:
-                    page = context.pages[0] if context.pages else await context.new_page()
+                async with self._page_session(pw) as page:
                     await page.goto(S.HOME_URL, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
                     await self._ensure_not_cloudflare(page)
                     person = await self._person(page)
-                finally:
-                    try:
-                        await context.close()
-                    except Exception:
-                        pass
         except LetterboxdError as exc:
             return SessionStatus(False, None, str(exc))
         except PlaywrightError:

@@ -54,7 +54,9 @@ def build_worker(current: Settings) -> LogWorker:
     """İşçiyi üretir. Testler bunu sahte Letterboxd istemcisiyle değiştirir."""
     from .letterboxd import LetterboxdClient
 
-    client = LetterboxdClient(auth_dir=current.auth_dir, headless=current.headless)
+    client = LetterboxdClient(
+        auth_dir=current.auth_dir, headless=current.headless, cdp_url=current.cdp_url
+    )
     return LogWorker(client=client, session_checker=lambda: check_session_file(current.auth_dir))
 
 
