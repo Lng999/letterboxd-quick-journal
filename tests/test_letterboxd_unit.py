@@ -423,6 +423,94 @@ async def test_page_session_cdp_connect_failure_raises_browser_not_running(isola
     assert issubclass(lb.BrowserNotRunning, lb.LetterboxdError)
 
 
+class _FakeDPLoc:
+    def __init__(self, page, kind):
+        self.page, self.kind = page, kind
+
+    @property
+    def first(self):
+        return self
+
+    async def count(self):
+        return 1
+
+    async def inner_text(self):
+        return self.page.month_header()
+
+    async def click(self, timeout=None):
+        self.page.do_click(self.kind)
+
+
+class _FakeDatepickerPage:
+    """Datepicker'ı taklit eder: next/prev ayı ilerletir, evaluate(JS_PICK_DAY) günü kaydeder."""
+
+    def __init__(self, start_ym, *, movable=True, day_clickable=True):
+        self.cur = list(start_ym)  # [year, month]
+        self.movable = movable
+        self.day_clickable = day_clickable
+        self.clicked_day = None
+        self.trigger_clicked = False
+        self.nav_clicks = 0
+
+    def month_header(self):
+        return f"{S.DATEPICKER_MONTH_NAMES[self.cur[1] - 1].capitalize()}, {self.cur[0]:04d}"
+
+    def do_click(self, kind):
+        if kind == "trigger":
+            self.trigger_clicked = True
+        elif kind in ("next", "prev") and self.movable:
+            self.nav_clicks += 1
+            step = 1 if kind == "next" else -1
+            self.cur[1] += step
+            if self.cur[1] == 13:
+                self.cur[1], self.cur[0] = 1, self.cur[0] + 1
+            elif self.cur[1] == 0:
+                self.cur[1], self.cur[0] = 12, self.cur[0] - 1
+
+    def locator(self, sel):
+        kind = {
+            S.DATEPICKER_TRIGGER: "trigger", S.DATEPICKER_MONTH: "month",
+            S.DATEPICKER_NEXT: "next", S.DATEPICKER_PREV: "prev",
+        }.get(sel, "other")
+        return _FakeDPLoc(self, kind)
+
+    async def wait_for_selector(self, *args, **kwargs):
+        return None
+
+    async def wait_for_timeout(self, ms):
+        return None
+
+    async def evaluate(self, js, day):
+        if self.day_clickable:
+            self.clicked_day = day
+            return True
+        return False
+
+
+async def test_set_date_via_picker_same_month_clicks_day(isolated_auth):
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    page = _FakeDatepickerPage((2026, 10))
+    ok = await client._set_date_via_picker(page, date(2026, 10, 8))
+    assert ok is True
+    assert page.trigger_clicked is True
+    assert page.clicked_day == 8 and page.nav_clicks == 0
+
+
+async def test_set_date_via_picker_navigates_forward(isolated_auth):
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    page = _FakeDatepickerPage((2026, 8))
+    ok = await client._set_date_via_picker(page, date(2026, 11, 3))
+    assert ok is True and page.clicked_day == 3 and page.nav_clicks == 3
+
+
+async def test_set_date_via_picker_unreachable_returns_false_without_clicking(isolated_auth):
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    # movable=False → başlık hiç değişmez; hedefe ulaşılamaz → gün TIKLANMAMALI.
+    page = _FakeDatepickerPage((2020, 1), movable=False)
+    ok = await client._set_date_via_picker(page, date(2026, 10, 8))
+    assert ok is False and page.clicked_day is None
+
+
 async def test_connect_cdp_non_connection_error_is_generic_and_hides_detail(isolated_auth):
     import pytest
     from playwright.async_api import Error as PlaywrightError

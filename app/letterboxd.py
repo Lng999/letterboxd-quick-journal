@@ -502,7 +502,9 @@ class LetterboxdClient:
         except PlaywrightError:
             return False
 
-        # Hedef ay/yıla git (ileri/geri oklarla).
+        # Hedef ay/yıla git (ileri/geri oklarla). Hedefe ULAŞILMADAN gün tıklanmaz:
+        # aksi halde (ör. sınırı aşan uzak tarih) yanlış ayın aynı günü seçilebilirdi.
+        reached = False
         for _ in range(S.DATEPICKER_MAX_NAV):
             header = ""
             if await page.locator(S.DATEPICKER_MONTH).count():
@@ -511,6 +513,7 @@ class LetterboxdClient:
             if ym is None:
                 break
             if ym == (target.year, target.month):
+                reached = True
                 break
             go_next = ym < (target.year, target.month)
             nav = page.locator(S.DATEPICKER_NEXT if go_next else S.DATEPICKER_PREV).first
@@ -521,6 +524,11 @@ class LetterboxdClient:
             except PlaywrightError:
                 break
             await page.wait_for_timeout(120)
+
+        if not reached:
+            log.info("Datepicker hedef ay/yıla ulaşamadı (%04d-%02d); gizli-alan yedeğine düşülüyor",
+                     target.year, target.month)
+            return False
 
         clicked = False
         try:

@@ -125,7 +125,7 @@ DATEPICKER_MONTH_NAMES = (
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
 )
-DATEPICKER_MAX_NAV = 48  # hedef ay/yıla gidene kadar en fazla ileri/geri tıklama (±4 yıl)
+DATEPICKER_MAX_NAV = 120  # hedef ay/yıla gidene kadar en fazla ileri/geri tıklama (±10 yıl); ulaşılamazsa yedek
 
 # Rewatch kutusu (tarih değişince JS kendisi değiştirebilir → tarihten SONRA ayarla). [doğrulandı]
 REWATCH = "#frm-rewatch"
