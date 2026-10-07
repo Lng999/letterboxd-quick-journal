@@ -406,6 +406,30 @@ async def test_page_session_cdp_connect_failure_raises_browser_not_running(isola
     assert issubclass(lb.BrowserNotRunning, lb.LetterboxdError)
 
 
+async def test_connect_cdp_non_connection_error_is_generic_and_hides_detail(isolated_auth):
+    import pytest
+    from playwright.async_api import Error as PlaywrightError
+
+    # Erişim var ama protokol/URL hatası: BrowserNotRunning DEĞİL, genel LetterboxdError.
+    secret_url = "http://user:TOKEN123@remote:9222 bozuk protokol"
+    pw = _FakePW(_FakeChromium(error=PlaywrightError(secret_url)))
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    with pytest.raises(lb.LetterboxdError) as info:
+        await client.connect_cdp(pw)
+    assert not isinstance(info.value, lb.BrowserNotRunning)
+    # Hata metni (olası token) dışarı sızmaz; yalnızca istisna sınıf adı geçer.
+    assert "TOKEN123" not in str(info.value) and "Error" in str(info.value)
+
+
+def test_cdp_url_excluded_from_settings_repr(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "http://user:SECRETTOKEN@remote:9222")
+    s = get_settings()
+    assert "SECRETTOKEN" not in repr(s)
+    assert s.cdp_url == "http://user:SECRETTOKEN@remote:9222"  # değerin kendisi erişilebilir
+
+
 async def test_page_session_launch_fallback_when_cdp_disabled(isolated_auth):
     ctx = _FakeCDPContext(pages=[_FakeLivePage()])
     client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="")

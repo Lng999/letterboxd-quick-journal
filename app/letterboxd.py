@@ -57,6 +57,13 @@ SUCCESS_FALLBACK_TIMEOUT_MS = 10_000
 
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _LOCK_HINTS = ("processsingleton", "singletonlock", "profile is already in use", "user data directory is already in use")
+# CDP'ye hiç erişilememe işaretleri (debug portu kapalı / Brave çalışmıyor) → BrowserNotRunning.
+# Diğer Playwright hataları (bozuk URL, TLS, protokol vb.) genel LetterboxdError olarak geçer.
+_CDP_UNREACHABLE_HINTS = (
+    "econnrefused", "connection refused", "actively refused", "could not connect",
+    "could not find", "connect econn", "connection closed", "websocket error",
+    "etimedout", "enotfound", "ehostunreach", "connection error", "connect error",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -334,8 +341,10 @@ class LetterboxdClient:
     async def connect_cdp(self, pw: Any) -> Any:
         """Kullanıcının çalışan Brave'ine CDP ile bağlanır. Yeni tarayıcı/profil AÇMAZ.
 
-        Bağlanılamazsa (debug portu kapalı) BrowserNotRunning yükseltilir — gerçek tarayıcıyı
-        kullanıcı `scripts/start_browser.py` ile açmalı; sessizce launch yoluna düşülmez.
+        Tarayıcıya erişilemiyorsa (debug portu kapalı) BrowserNotRunning yükseltilir — gerçek
+        tarayıcıyı kullanıcı `scripts/start_browser.py` ile açmalı; sessizce launch yoluna düşülmez.
+        Erişim var ama başka bir Playwright hatası olursa yanıltıcı "tarayıcı açık değil" demeyiz.
+        Not: hata metni loglanmaz/dışarı verilmez (URL token içerebilir).
         """
         from playwright.async_api import Error as PlaywrightError
 
@@ -343,7 +352,11 @@ class LetterboxdClient:
             return await pw.chromium.connect_over_cdp(self.cdp_url)
         except PlaywrightError as exc:
             log.info("CDP bağlantısı kurulamadı (%s)", type(exc).__name__)
-            raise BrowserNotRunning() from None
+            if any(h in str(exc).lower() for h in _CDP_UNREACHABLE_HINTS):
+                raise BrowserNotRunning() from None
+            raise LetterboxdError(
+                f"CDP bağlantı hatası ({type(exc).__name__}). {BROWSER_NOT_RUNNING_MESSAGE}"
+            ) from None
 
     @asynccontextmanager
     async def _page_session(self, pw: Any):
@@ -367,7 +380,9 @@ class LetterboxdClient:
                     try:
                         await page.close()  # yalnızca kendi açtığımız sekme
                     except Exception:
-                        pass
+                        # Kapatılamazsa browser.close() yalnızca bağlantıyı kestiğinden sekme Brave'de
+                        # kalabilir; sessiz yutma yerine uyar (sır değil).
+                        log.warning("CDP otomasyon sekmesi kapatılamadı; Brave'de açık kalmış olabilir")
                 try:
                     await browser.close()  # CDP bağlantısını koparır; Brave kapanmaz
                 except Exception:

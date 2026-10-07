@@ -62,7 +62,8 @@ class Settings:
     auth_dir: Path = REPO_ROOT / "auth"
     # Faz 4: kullanıcının GERÇEK Brave tarayıcısına CDP ile bağlan (Cloudflare managed challenge'ı
     # yalnızca gerçek tarayıcı geçiyor). Boş bırakılırsa eski launch_persistent_context yoluna düşülür.
-    cdp_url: str = DEFAULT_CDP_URL
+    # repr=False: ileride tokenlı uzak CDP URL'si kullanılır ve Settings loglanırsa token sızmasın.
+    cdp_url: str = field(default=DEFAULT_CDP_URL, repr=False)
     brave_path: str = DEFAULT_BRAVE_PATH
 
     @property
