@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Letterboxd Hızlı Günlük</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div id="page" class="page">
+    <header class="site-header">
+      <h1 class="site-title">Letterboxd Hızlı Günlük</h1>
+      <div class="search">
+        <label for="search-input" class="visually-hidden">Film ara</label>
+        <input
+          id="search-input"
+          class="search-input"
+          type="search"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          enterkeyhint="search"
+          placeholder="Film ara… (Türkçe veya orijinal ad)"
+          aria-controls="results"
+          aria-describedby="search-hint"
+          autofocus
+        >
+      </div>
+      <p id="search-hint" class="hint">↓ ile sonuçlara in · oklarla gez · Enter ile seç · Esc ile aramaya dön</p>
+    </header>
+
+    <main class="content">
+      <p id="search-status" class="search-status" role="status" aria-live="polite"></p>
+      <ul id="results" class="results" role="listbox" aria-label="Arama sonuçları" hidden></ul>
+
+      <!-- Faz 3: "Son eklenenler" şeridi buraya gelecek -->
+      <section id="history" hidden></section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div id="modal-dialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <button type="button" class="modal-close" data-close aria-label="Kapat">×</button>
+
+      <div class="modal-head">
+        <div id="modal-poster" class="modal-poster"></div>
+        <div class="modal-info">
+          <h2 id="modal-title" class="modal-title"></h2>
+          <p class="modal-meta">
+            <span id="modal-year" class="modal-year"></span>
+            <span id="modal-original" class="modal-original"></span>
+          </p>
+          <p id="modal-director" class="modal-director"></p>
+          <p id="modal-detail-error" class="modal-detail-error" hidden></p>
+          <a id="modal-letterboxd" class="modal-link" href="#" target="_blank" rel="noopener">Letterboxd'da aç ↗</a>
+        </div>
+      </div>
+
+      <form id="log-form" class="log-form" novalidate>
+        <div class="form-row">
+          <div class="field">
+            <label for="watched-date" class="field-label">İzleme tarihi</label>
+            <input id="watched-date" class="input" type="date" name="watched_date" required>
+          </div>
+
+          <div class="field">
+            <span id="rating-label" class="field-label">Puan</span>
+            <div class="rating-row">
+              <div
+                id="rating"
+                class="rating"
+                role="slider"
+                tabindex="0"
+                aria-labelledby="rating-label"
+                aria-describedby="rating-text"
+                aria-valuemin="0"
+                aria-valuemax="5"
+                aria-valuenow="0"
+                aria-valuetext="Puan yok"
+              ></div>
+              <span id="rating-text" class="rating-text">Puan yok</span>
+              <input id="rating-value" type="hidden" name="rating" value="">
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row form-row-toggles">
+          <button id="like-button" class="like-button" type="button" aria-pressed="false">
+            <svg class="like-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+            </svg>
+            <span>Beğendim</span>
+          </button>
+
+          <label class="checkbox">
+            <input id="rewatch" type="checkbox" name="rewatch">
+            <span>Yeniden izleme</span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label for="review" class="field-label">Yorum <span class="field-optional">(isteğe bağlı)</span></label>
+          <textarea id="review" class="input textarea" name="review" rows="3" maxlength="10000" placeholder="Kısa bir not…"></textarea>
+        </div>
+
+        <p id="form-error" class="form-error" role="alert" hidden></p>
+
+        <div class="form-actions">
+          <button id="submit-button" class="btn-primary" type="submit">Günlüğe Ekle</button>
+        </div>
+      </form>
+
+      <p id="phase-note" class="phase-note">Faz 1: kayıt yalnızca yerel veritabanına yazılır.</p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
