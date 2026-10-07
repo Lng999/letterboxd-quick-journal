@@ -1,6 +1,6 @@
 # API Sözleşmesi (Faz 1) — backend ve frontend bu belgeye göre yazılır
 
-Sunucu: `uvicorn app.main:app --host 127.0.0.1 --port 8000` (ASLA 0.0.0.0). Tüm JSON; hatalar `{"detail": "<Türkçe mesaj>"}`.
+Sunucu: `uvicorn app.main:app --host 127.0.0.1 --port 8000` (ASLA 0.0.0.0). Tüm JSON; hatalar `{"detail": "<Türkçe mesaj>"}`. 422 doğrulama hatalarında `detail` tek Türkçe metindir; ek olarak alan bazlı `errors: [{loc, msg}]` listesi döner (hata ayıklama için).
 
 ## GET /                      → static/index.html
 ## GET /static/...            → statik dosyalar (style.css, app.js)
@@ -48,7 +48,6 @@ Dönüş 201: Entry nesnesi (aşağıda).
 ```
 status ∈ {"pending","done","failed"}.
 
-## Faz 3'te eklenecek (şimdi yazılmaz): POST /api/log/{id}/retry, GET /api/export.csv, GET /api/status
 
 ## Ortam değişkenleri (.env)
 TMDB_API_KEY= (zorunlu, v3 anahtarı), LETTERBOXD_USERNAME= , HEADLESS=true, DB_PATH=journal.db, PORT=8000
@@ -58,3 +57,33 @@ id INTEGER PK AUTOINCREMENT, tmdb_id INTEGER NOT NULL, title TEXT NOT NULL, year
 watched_date TEXT NOT NULL, rating REAL, liked INTEGER NOT NULL DEFAULT 0, rewatch INTEGER NOT NULL DEFAULT 0,
 review TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', error TEXT,
 created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+
+# Faz 2 + Faz 3 Sözleşmesi
+
+## POST /api/log (Faz 2 davranışı)
+SQLite'a `pending` yazar, kaydı `LogWorker` kuyruğuna ekler ve HEMEN 201 Entry döner. İşçi arka planda sırayla (aynı anda tek tarayıcı işi, işler arası 2-4 sn bekleme) Letterboxd'a yazar; bitince `status` → `done` veya `failed` + `error` (Türkçe, kullanıcıya gösterilebilir). Oturum yoksa/düşmüşse error metni tam olarak:
+`Oturum süresi doldu, python scripts/login.py çalıştır.`
+TMDB id Letterboxd'da yoksa: `Film Letterboxd'da bulunamadı. "Letterboxd'da aç" bağlantısını dene.`
+Frontend: 201 sonrası `GET /api/log/{id}` ile 1.5 sn aralıkla yoklar (en fazla 120 sn), `done` → yeşil toast, `failed` → kırmızı toast + error. Yoklama sürerken de yeni film aranabilir (modal kapanır, durum toast/geçmiş şeridinde izlenir).
+
+## POST /api/log/{id}/retry
+`failed` (veya takılı `pending`) kaydı `pending` + error=null yapar, kuyruğa ekler, 202 Entry döner. `done` kayıt için 409 `{"detail":"Bu kayıt zaten eklenmiş."}`. Yoksa 404.
+
+## GET /api/export.csv
+`pending` + `failed` kayıtları Letterboxd içe aktarma formatında CSV (`text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="letterboxd-import.csv"`). Sütunlar araştırma şeridinin https://letterboxd.com/about/importing-data/ adresinden doğruladığı resmi başlıklar (beklenen: `tmdbID,Title,Year,WatchedDate,Rating,Rewatch,Review` + `Tags` yok). Rating 0.5–5 (Letterboxd 10 üzerinden DEĞİL — doğrulanacak), Rewatch `true`/`false`, boş yorum boş hücre. Kayıt yoksa sadece başlık satırı. `?status=failed` ile sadece failed filtrelenebilir (isteğe bağlı).
+
+## GET /api/status
+```json
+{"tmdb_ok":true,"tmdb_detail":null,
+ "letterboxd_ok":false,"letterboxd_detail":"Oturum dosyası yok. python scripts/login.py çalıştır.",
+ "letterboxd_username":"kullanici","pending_count":0,"failed_count":1}
+```
+- tmdb_ok: anahtar var VE `/configuration` çağrısı 200 (10 sn önbellek; başarısızsa tmdb_detail Türkçe açıklama).
+- letterboxd_ok: `auth/storage_state.json` var VE içinde letterboxd.com oturum çerezi var VE çerez süresi dolmamış (dosya tabanlı hızlı kontrol; canlı sayfa isteği YAPILMAZ — siteye yük bindirmemek için). `?live=1` verilirse işçi kilidi altında tek bir hafif Playwright kontrolü yapılır (giriş yapılmış mı), 15 sn önbellek.
+- letterboxd_username: `.env`'den.
+
+## GET /api/history?limit=20  (değişmedi) — frontend "Son eklenenler" şeridinde kullanır: küçük poster (`poster_url` w185), title, watched_date, status ikonu (pending ⏳ / done ✓ yeşil / failed ✕ kırmızı + error tooltip), failed için "Tekrar dene" butonu → POST retry. Şerit sayfa açılışında ve her kayıt/yoklama değişiminde yenilenir. Üst köşede durum göstergesi: `/api/status` → TMDB ve Letterboxd rozetleri (yeşil/kırmızı, detail tooltip) + "CSV indir" bağlantısı (`/api/export.csv`), failed/pending sayısı 0 ise bağlantı soluk.
+
+## Güvenlik
+- Uygulama, istemci adresi 127.0.0.1 / ::1 değilse 403 döner (middleware; yanlışlıkla 0.0.0.0'a bağlansa bile koruma).
+- `scripts/login.py` ŞİFRE İSTEMEZ; görünür tarayıcı açar, kullanıcı kendi girer, giriş algılanınca `auth/storage_state.json` yazılır (0600). Oturum dosyası ve çerezler asla loglanmaz.
