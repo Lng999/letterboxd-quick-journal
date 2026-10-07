@@ -1,0 +1,27 @@
+# Sırlar ve oturum dosyaları — ASLA commit edilmez
+.env
+auth/
+storage_state.json
+
+# Veritabanı
+*.db
+*.db-journal
+*.sqlite
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Playwright / editör / OS
+test-results/
+.DS_Store
+.idea/
+.vscode/
+
+# SQLite WAL yan dosyaları
+*.db-wal
+*.db-shm

@@ -1,0 +1,17 @@
+# Web sunucusu
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+python-dotenv>=1.0
+
+# TMDB istemcisi
+httpx>=0.27
+
+# Faz 2: Letterboxd tarayıcı otomasyonu
+playwright>=1.44
+
+# Testler
+pytest>=8.0
+pytest-asyncio>=0.23
+respx>=0.21
+anyio>=4.3
