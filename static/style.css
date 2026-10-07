@@ -15,6 +15,7 @@
   --green-hover: #33e876;
   --blue: #40bcf4;
   --orange: #ff8000;
+  --amber: #f5b301;
   --danger: #ff6b6b;
   --star: var(--green);
   --star-empty: #3d4856;
@@ -102,11 +103,86 @@ a {
   padding: 28px 0 12px;
 }
 
+.header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 14px;
+}
+
 .site-title {
   font-size: 1.15rem;
   font-weight: 700;
   letter-spacing: 0.02em;
-  margin-bottom: 14px;
+}
+
+/* ---------- Durum çubuğu ---------- */
+
+.status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  font-size: 0.8rem;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  color: var(--heading);
+  background: var(--surface);
+  border: 1px solid var(--surface-2);
+  border-radius: 999px;
+  cursor: help;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.status-badge[data-ok="true"] .status-dot {
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgba(0, 224, 84, 0.18);
+}
+
+.status-badge[data-ok="false"] .status-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.18);
+}
+
+.status-note {
+  color: var(--danger);
+}
+
+.status-counts {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.csv-link {
+  padding: 3px 2px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.csv-link:hover {
+  text-decoration: underline;
+}
+
+.csv-link[aria-disabled="true"] {
+  color: var(--text-muted);
+  opacity: 0.6;
 }
 
 .search-input {
@@ -702,41 +778,334 @@ a {
   cursor: progress;
 }
 
-.phase-note {
-  margin: 16px 0 0;
-  font-size: 0.75rem;
+.duplicate-warning {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 0.9rem;
+  color: var(--orange);
+  background: rgba(255, 128, 0, 0.1);
+  border: 1px solid rgba(255, 128, 0, 0.4);
+  border-radius: var(--radius);
+}
+
+/* ---------- Son eklenenler şeridi ---------- */
+
+.history {
+  margin-top: 40px;
+  padding-top: 18px;
+  border-top: 1px solid var(--surface-2);
+}
+
+.history-title {
+  margin-bottom: 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.history-status {
+  margin: 0;
+  font-size: 0.9rem;
   color: var(--text-muted);
 }
 
-/* ---------- Bildirim (toast) ---------- */
+.history-status[data-state="error"] {
+  color: var(--danger);
+}
 
-.toast {
+.history-list {
+  display: flex;
+  gap: 14px;
+  margin: 0;
+  padding: 2px 2px 12px;
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-3) transparent;
+}
+
+.history-card {
+  flex: 0 0 120px;
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+.history-poster {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.history-poster::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(221, 238, 255, 0.2);
+  pointer-events: none;
+}
+
+.history-poster img,
+.history-poster .poster-placeholder {
+  width: 100%;
+  height: 100%;
+}
+
+.history-poster img {
+  display: block;
+  object-fit: cover;
+}
+
+.history-poster .poster-placeholder {
+  font-size: 1.6rem;
+}
+
+.history-card[data-status="failed"] .history-poster::after {
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.history-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 50%;
+  background: rgba(20, 24, 28, 0.88);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  cursor: help;
+}
+
+.history-badge[data-status="pending"] {
+  color: var(--orange);
+  box-shadow: inset 0 0 0 2px var(--orange);
+}
+
+.history-badge[data-status="done"] {
+  color: var(--green);
+  box-shadow: inset 0 0 0 2px var(--green);
+}
+
+.history-badge[data-status="failed"] {
+  color: var(--danger);
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.history-body {
+  display: grid;
+  gap: 2px;
+  padding: 6px 2px 0;
+  font-size: 0.78rem;
+}
+
+.history-name {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--heading);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-date,
+.history-extras {
+  margin: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-extras {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-rating {
+  color: var(--green);
+}
+
+.history-like {
+  color: var(--orange);
+}
+
+.history-rewatch {
+  color: var(--text-muted);
+}
+
+.history-retry {
+  justify-self: start;
+  margin-top: 4px;
+  padding: 3px 9px;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--heading);
+  background: rgba(255, 107, 107, 0.15);
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.history-retry:hover:not(:disabled) {
+  background: rgba(255, 107, 107, 0.3);
+}
+
+.history-retry:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.history-link {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.history-link:hover {
+  text-decoration: underline;
+}
+
+/* ---------- Bildirimler (toast yığını) ---------- */
+
+.toast-stack {
   position: fixed;
   right: var(--gutter);
   bottom: var(--gutter);
   z-index: 200;
-  max-width: calc(100vw - 2 * var(--gutter));
-  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: min(380px, calc(100vw - 2 * var(--gutter)));
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 10px 11px 14px;
   color: var(--heading);
   background: var(--surface-2);
   border-left: 4px solid var(--green);
   border-radius: var(--radius);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
   opacity: 0;
-  visibility: hidden;
   transform: translateY(8px);
-  transition: opacity 200ms ease, transform 200ms ease, visibility 0s linear 200ms;
+  transition: opacity 200ms ease, transform 200ms ease;
 }
 
 .toast.is-visible {
   opacity: 1;
-  visibility: visible;
   transform: none;
-  transition: opacity 200ms ease, transform 200ms ease, visibility 0s;
+}
+
+.toast[data-variant="pending"] {
+  border-left-color: var(--amber);
 }
 
 .toast[data-variant="error"] {
+  border-left-color: var(--danger);
+}
+
+.toast[data-variant="warning"] {
   border-left-color: var(--orange);
+}
+
+.toast-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 2px solid var(--surface-3);
+  border-top-color: var(--amber);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.toast-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.toast-message {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.35;
+}
+
+.toast[data-variant="error"] .toast-message {
+  color: #ffb3b3;
+}
+
+.toast-detail {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toast-action {
+  flex: none;
+  align-self: center;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--heading);
+  background: transparent;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toast-action:hover:not(:disabled) {
+  background: rgba(255, 107, 107, 0.2);
+}
+
+.toast-action:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.toast-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin: -3px -2px 0 0;
+  padding: 0;
+  font-size: 1.25rem;
+  line-height: 1;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.toast-close:hover {
+  color: var(--heading);
+  background: var(--surface-3);
 }
 
 /* ---------- Mobil ---------- */
@@ -744,6 +1113,10 @@ a {
 @media (max-width: 520px) {
   .site-header {
     padding-top: 18px;
+  }
+
+  .history-card {
+    flex-basis: 104px;
   }
 
   .search-input {

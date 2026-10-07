@@ -129,3 +129,15 @@ class Entry(BaseModel):
     @property
     def letterboxd_url(self) -> str:
         return letterboxd_url(self.tmdb_id)
+
+
+class StatusResponse(BaseModel):
+    """GET /api/status yanıtı (CONTRACT.md Faz 2 + Faz 3)."""
+
+    tmdb_ok: bool
+    tmdb_detail: str | None = None
+    letterboxd_ok: bool
+    letterboxd_detail: str | None = None
+    letterboxd_username: str | None = None
+    pending_count: int = 0
+    failed_count: int = 0

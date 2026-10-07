@@ -1,0 +1,42 @@
+"""scripts/*.py: --help tarayıcı açmadan çalışır; login.py giriş bilgisi istemez."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.mark.parametrize("script", ["login.py", "inspect_form.py"])
+def test_help_runs_without_browser(script):
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / script), "--help"],
+        capture_output=True, text=True, timeout=30, cwd=ROOT,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "usage" in proc.stdout
+
+
+def test_login_script_never_handles_credentials():
+    text = (ROOT / "scripts" / "login.py").read_text(encoding="utf-8").lower()
+    assert "password" not in text
+    assert "fill(" not in text and "type(" not in text
+    # Tek izinli geçiş: açıklama yorumu.
+    assert text.count("şifre") == 1 and "(şifre istenmez)" in text
+
+
+def test_inspect_form_build_entry_validates():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import inspect_form
+    finally:
+        sys.path.pop(0)
+    args = inspect_form.parse_args(["--tmdb", "278", "--date", "2026-01-02", "--rating", "4.5", "--liked"])
+    entry = inspect_form.build_entry(args)
+    assert entry.tmdb_id == 278 and entry.rating == 4.5 and entry.liked is True and entry.rewatch is False
+    with pytest.raises(SystemExit):
+        inspect_form.build_entry(inspect_form.parse_args(["--tmdb", "278", "--rating", "4.3"]))

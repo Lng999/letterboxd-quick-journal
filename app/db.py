@@ -149,14 +149,41 @@ def list_entries(limit: int = 20) -> list[Entry]:
     return [_row_to_entry(r) for r in rows]
 
 
-def list_exportable() -> list[Entry]:
-    """Bekleyen ve başarısız kayıtlar (Faz 3 CSV dışa aktarma için), eskiden yeniye."""
+def list_exportable(status: str | None = None) -> list[Entry]:
+    """Bekleyen ve başarısız kayıtlar (Faz 3 CSV dışa aktarma için), eskiden yeniye.
+
+    status verilirse ("pending" veya "failed") yalnızca o durumdakiler döner.
+    """
+    statuses = ("pending", "failed") if status is None else (status,)
+    if any(s not in ("pending", "failed") for s in statuses):
+        raise ValueError(f"Dışa aktarılamaz durum: {status!r}")
+    placeholders = ", ".join("?" for _ in statuses)
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM entries WHERE status IN ('pending', 'failed') "
-            "ORDER BY created_at ASC, id ASC"
+            f"SELECT * FROM entries WHERE status IN ({placeholders}) ORDER BY created_at ASC, id ASC",
+            statuses,
         ).fetchall()
     return [_row_to_entry(r) for r in rows]
+
+
+def list_by_status(status: str) -> list[Entry]:
+    """Belirli durumdaki kayıtlar, eskiden yeniye (işçi başlangıcında takılı 'pending' için)."""
+    if status not in ENTRY_STATUSES:
+        raise ValueError(f"Geçersiz durum: {status!r}")
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM entries WHERE status = ? ORDER BY created_at ASC, id ASC", (status,)
+        ).fetchall()
+    return [_row_to_entry(r) for r in rows]
+
+
+def count_by_status() -> dict[str, int]:
+    """Her durum için kayıt sayısı; hiç olmayan durumlar 0."""
+    counts = {s: 0 for s in ENTRY_STATUSES}
+    with _connect() as conn:
+        for row in conn.execute("SELECT status, COUNT(*) AS n FROM entries GROUP BY status"):
+            counts[row["status"]] = row["n"]
+    return counts
 
 
 def find_duplicate(tmdb_id: int, watched_date: date | str) -> Entry | None:

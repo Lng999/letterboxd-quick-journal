@@ -48,6 +48,8 @@ class Settings:
     headless: bool = True
     db_path: Path = REPO_ROOT / "journal.db"
     port: int = 8000
+    # Faz 2: tarayıcı profili + oturum dosyaları (git'e GİRMEZ). Testler AUTH_DIR ile geçici klasöre yönlendirir.
+    auth_dir: Path = REPO_ROOT / "auth"
 
     @property
     def tmdb_configured(self) -> bool:
@@ -62,4 +64,5 @@ def get_settings() -> Settings:
         headless=_parse_bool(os.getenv("HEADLESS"), True),
         db_path=_resolve_path(os.getenv("DB_PATH"), "journal.db"),
         port=_parse_int(os.getenv("PORT"), 8000),
+        auth_dir=_resolve_path(os.getenv("AUTH_DIR"), "auth"),
     )

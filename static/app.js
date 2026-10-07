@@ -1,4 +1,4 @@
-/* Letterboxd Hızlı Günlük — Faz 1 arayüzü (vanilla JS, build yok) */
+/* Letterboxd Hızlı Günlük — arayüz (Faz 1–3, vanilla JS, build yok) */
 'use strict';
 
 (() => {
@@ -8,7 +8,15 @@
 
   const SEARCH_DEBOUNCE_MS = 300;
   const MIN_QUERY_LENGTH = 2;
-  const TOAST_DURATION_MS = 3000;
+  const TOAST_SUCCESS_MS = 4000;
+  const TOAST_WARNING_MS = 8000;
+  const TOAST_MAX_VISIBLE = 4;
+  const TOAST_EXIT_MS = 220;
+  const POLL_INTERVAL_MS = 1500;
+  const POLL_TIMEOUT_MS = 120000;
+  const HISTORY_LIMIT = 20;
+  const HISTORY_REFRESH_MS = 30000;
+  const STATUS_REFRESH_MS = 60000;
   const RATING_STEP = 0.5;
   const RATING_MIN = 0.5;
   const RATING_MAX = 5;
@@ -64,7 +72,17 @@
     review: byId('review'),
     formError: byId('form-error'),
     submitButton: byId('submit-button'),
-    toast: byId('toast'),
+    duplicateWarning: byId('duplicate-warning'),
+    toasts: byId('toasts'),
+    historyStatus: byId('history-status'),
+    historyList: byId('history-list'),
+    statusTmdb: byId('status-tmdb'),
+    statusTmdbSr: byId('status-tmdb-sr'),
+    statusLetterboxd: byId('status-letterboxd'),
+    statusLetterboxdSr: byId('status-letterboxd-sr'),
+    statusLetterboxdNote: byId('status-letterboxd-note'),
+    statusCounts: byId('status-counts'),
+    csvLink: byId('csv-link'),
   };
 
   // =========================================================
@@ -79,7 +97,24 @@
     searchSeq: 0,
     rating: null,
     hoverRating: null,
-    toastTimer: null,
+    polls: new Map(), // entry id → yoklama
+    entryToasts: new Map(), // entry id → o kayda ait görünür bildirim
+    retrying: new Set(), // tekrar deneme isteği süren entry id'leri
+    history: {
+      entries: [],
+      loaded: false,
+      signature: '',
+      inFlight: false,
+      queued: false,
+      lastFetch: 0,
+      timer: null,
+    },
+    status: {
+      inFlight: false,
+      queued: false,
+      lastFetch: 0,
+      timer: null,
+    },
     modal: {
       open: false,
       movie: null,
@@ -106,6 +141,16 @@
 
   function formatRating(value) {
     return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  }
+
+  /** 'YYYY-MM-DD' → 'gg.aa.yyyy' (saat dilimi dönüşümü yok). */
+  function formatDateTr(iso) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+    return match ? `${match[3]}.${match[2]}.${match[1]}` : iso || '—';
+  }
+
+  function entryTitle(entry) {
+    return (entry && entry.title) || 'Adsız film';
   }
 
   function letterboxdFallbackUrl(tmdbId) {
@@ -192,6 +237,10 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }),
+    getLog: (id) => requestJson(`/api/log/${encodeURIComponent(id)}`),
+    retryLog: (id) => requestJson(`/api/log/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+    history: (limit) => requestJson(`/api/history?limit=${encodeURIComponent(limit)}`),
+    status: () => requestJson('/api/status'),
   };
 
   // =========================================================
@@ -739,6 +788,7 @@
     els.modalPoster.replaceChildren();
     renderModalHeader(movie, { loading: true });
     resetForm();
+    updateDuplicateWarning();
 
     els.modal.hidden = false;
     els.page.inert = true;
@@ -871,8 +921,12 @@
       const entry = await api.createLog(payload);
       setSubmitting(false);
       closeModal();
-      const status = entry && entry.status ? entry.status : 'pending';
-      showToast(`Kaydedildi (durum: ${status})`);
+      if (entry && entry.id != null) {
+        startPolling({ ...entry, title: entry.title || payload.title });
+      } else {
+        showToast('Kaydedildi.', { variant: 'success', duration: TOAST_SUCCESS_MS });
+      }
+      onEntriesChanged();
     } catch (err) {
       setSubmitting(false);
       showFormError(err.message || NETWORK_ERROR_MESSAGE);
@@ -888,20 +942,545 @@
   }
 
   // =========================================================
-  // Bildirim (toast)
+  // Bildirimler (toast yığını)
   // =========================================================
 
-  function showToast(message, variant = 'success') {
-    clearTimeout(state.toastTimer);
-    els.toast.textContent = message;
-    els.toast.dataset.variant = variant;
-    els.toast.classList.add('is-visible');
-    state.toastTimer = setTimeout(hideToast, TOAST_DURATION_MS);
+  /**
+   * Yığına yeni bildirim ekler ve tutamacını döner.
+   * variant: 'pending' | 'success' | 'error' | 'warning'
+   * duration: ms (0 → kalıcı). action: { label, onClick }
+   */
+  function showToast(message, options = {}) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+
+    const spinner = document.createElement('span');
+    spinner.className = 'toast-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+
+    const body = document.createElement('div');
+    body.className = 'toast-body';
+    const messageEl = document.createElement('p');
+    messageEl.className = 'toast-message';
+    const detailEl = document.createElement('p');
+    detailEl.className = 'toast-detail';
+    body.append(messageEl, detailEl);
+
+    const actionButton = document.createElement('button');
+    actionButton.type = 'button';
+    actionButton.className = 'toast-action';
+
+    const closeButton = document.createElement('button');
+    closeButton.type = 'button';
+    closeButton.className = 'toast-close';
+    closeButton.setAttribute('aria-label', 'Bildirimi kapat');
+    closeButton.textContent = '×';
+
+    el.append(spinner, body, actionButton, closeButton);
+
+    const toast = {
+      el,
+      timer: null,
+      dismissed: false,
+      onDismiss: null,
+      action: null,
+      update(nextMessage, nextOptions = {}) {
+        const variant = nextOptions.variant || 'success';
+        el.dataset.variant = variant;
+        spinner.hidden = variant !== 'pending';
+        messageEl.textContent = nextMessage;
+        detailEl.textContent = nextOptions.detail || '';
+        detailEl.hidden = !nextOptions.detail;
+
+        toast.action = nextOptions.action || null;
+        actionButton.hidden = !toast.action;
+        actionButton.disabled = false;
+        actionButton.textContent = toast.action ? toast.action.label : '';
+
+        // Otomatik kapananlarda × gerekmez; kalıcılar elle kapatılır
+        const duration = nextOptions.duration || 0;
+        closeButton.hidden = duration > 0 && !toast.action;
+
+        clearTimeout(toast.timer);
+        toast.timer = duration > 0 ? setTimeout(() => toast.dismiss(), duration) : null;
+        return toast;
+      },
+      dismiss() {
+        if (toast.dismissed) return;
+        toast.dismissed = true;
+        clearTimeout(toast.timer);
+        el.classList.remove('is-visible');
+        setTimeout(() => {
+          el.remove();
+          layoutToasts();
+        }, TOAST_EXIT_MS);
+        if (typeof toast.onDismiss === 'function') toast.onDismiss();
+      },
+    };
+
+    actionButton.addEventListener('click', () => {
+      if (!toast.action) return;
+      actionButton.disabled = true;
+      toast.action.onClick();
+    });
+    closeButton.addEventListener('click', () => toast.dismiss());
+
+    toast.update(message, options);
+    els.toasts.appendChild(el);
+    layoutToasts();
+    requestAnimationFrame(() => {
+      if (!toast.dismissed) el.classList.add('is-visible');
+    });
+    return toast;
   }
 
-  function hideToast() {
-    els.toast.classList.remove('is-visible');
-    state.toastTimer = null;
+  /** En yeni TOAST_MAX_VISIBLE bildirim görünür; eskiler, yer açılınca geri gelir. */
+  function layoutToasts() {
+    const active = Array.from(els.toasts.children).filter((el) => el.classList.contains('toast'));
+    const firstVisible = Math.max(0, active.length - TOAST_MAX_VISIBLE);
+    active.forEach((el, index) => {
+      el.hidden = index < firstVisible;
+    });
+  }
+
+  // =========================================================
+  // Gönderim sonrası durum yoklaması
+  // =========================================================
+
+  /** Bir kayda ait bildirimi yerinde günceller; kapatılmışsa yenisini açar. */
+  function entryToast(id, message, options) {
+    const existing = state.entryToasts.get(id);
+    if (existing && !existing.dismissed) return existing.update(message, options);
+    const toast = showToast(message, options);
+    toast.onDismiss = () => {
+      if (state.entryToasts.get(id) === toast) state.entryToasts.delete(id);
+    };
+    state.entryToasts.set(id, toast);
+    return toast;
+  }
+
+  function stopPolling(id) {
+    const poll = state.polls.get(id);
+    if (!poll) return;
+    clearTimeout(poll.timer);
+    poll.stopped = true;
+    state.polls.delete(id);
+  }
+
+  /** POST /api/log (201) veya retry (202) yanıtındaki Entry ile yoklamayı (yeniden) başlatır. */
+  function startPolling(entry) {
+    const id = entry.id;
+    stopPolling(id);
+
+    const poll = {
+      id,
+      title: entryTitle(entry),
+      startedAt: Date.now(),
+      timer: null,
+      stopped: false,
+      lastStatus: null,
+    };
+    state.polls.set(id, poll);
+    applyPollEntry(poll, entry);
+  }
+
+  function schedulePoll(poll) {
+    poll.timer = setTimeout(() => runPoll(poll), POLL_INTERVAL_MS);
+  }
+
+  async function runPoll(poll) {
+    if (poll.stopped) return;
+    if (Date.now() - poll.startedAt >= POLL_TIMEOUT_MS) {
+      finishPollTimeout(poll);
+      return;
+    }
+    try {
+      const entry = await api.getLog(poll.id);
+      if (poll.stopped) return;
+      applyPollEntry(poll, entry || {});
+    } catch (err) {
+      if (poll.stopped) return;
+      if (err.status === 404) {
+        stopPolling(poll.id);
+        entryToast(poll.id, err.message || 'Kayıt bulunamadı.', { variant: 'error', detail: poll.title });
+        onEntriesChanged();
+        return;
+      }
+      schedulePoll(poll); // geçici ağ/sunucu hatası — süre dolana kadar dene
+    }
+  }
+
+  function applyPollEntry(poll, entry) {
+    const status = entry.status || 'pending';
+    if (entry.title) poll.title = entry.title;
+    const changed = status !== poll.lastStatus;
+    poll.lastStatus = status;
+
+    if (status === 'done') {
+      stopPolling(poll.id);
+      entryToast(poll.id, `Günlüğe eklendi: ${poll.title}`, {
+        variant: 'success',
+        duration: TOAST_SUCCESS_MS,
+      });
+    } else if (status === 'failed') {
+      stopPolling(poll.id);
+      entryToast(poll.id, entry.error || "Letterboxd'a eklenemedi.", {
+        variant: 'error',
+        detail: poll.title,
+        action: { label: 'Tekrar dene', onClick: () => retryEntry(poll.id, poll.title) },
+      });
+    } else {
+      if (changed) {
+        entryToast(poll.id, "Letterboxd'a ekleniyor…", { variant: 'pending', detail: poll.title });
+      }
+      schedulePoll(poll);
+    }
+
+    // pending'e geçiş POST/retry yanıtından gelir ve çağıran şeridi zaten yeniler
+    if (changed && status !== 'pending') onEntriesChanged();
+  }
+
+  function finishPollTimeout(poll) {
+    stopPolling(poll.id);
+    entryToast(poll.id, 'Durum alınamadı, geçmiş şeridine bak', {
+      variant: 'warning',
+      detail: poll.title,
+      duration: TOAST_WARNING_MS,
+    });
+    onEntriesChanged();
+  }
+
+  /** Başarısız kaydı yeniden kuyruğa sokar (toast veya şeritten). */
+  async function retryEntry(id, title) {
+    if (state.retrying.has(id)) return;
+    state.retrying.add(id);
+    if (state.history.loaded) renderHistory(state.history.entries, { force: true });
+    try {
+      const entry = await api.retryLog(id);
+      state.retrying.delete(id);
+      const next = { ...(entry || {}), id, title: (entry && entry.title) || title };
+      if (!next.status) next.status = 'pending';
+      startPolling(next);
+    } catch (err) {
+      state.retrying.delete(id);
+      // 409: kayıt zaten eklenmiş → bilgi; diğerleri → hata (+ yeniden dene, 404 hariç)
+      const alreadyDone = err.status === 409;
+      entryToast(id, err.message || NETWORK_ERROR_MESSAGE, {
+        variant: alreadyDone ? 'success' : 'error',
+        detail: title,
+        duration: alreadyDone ? TOAST_SUCCESS_MS : 0,
+        action:
+          alreadyDone || err.status === 404
+            ? null
+            : { label: 'Tekrar dene', onClick: () => retryEntry(id, title) },
+      });
+    }
+    onEntriesChanged();
+  }
+
+  /** Bir kaydın durumu değişti: şerit ve sayaçları tazele. */
+  function onEntriesChanged() {
+    refreshHistory();
+    refreshStatus();
+  }
+
+  // =========================================================
+  // Son eklenenler şeridi
+  // =========================================================
+
+  const ENTRY_STATUS = {
+    pending: { icon: '⏳', label: 'Bekliyor' },
+    done: { icon: '✓', label: 'Eklendi' },
+    failed: { icon: '✕', label: 'Hata' },
+  };
+
+  function scheduleHistoryRefresh() {
+    clearTimeout(state.history.timer);
+    state.history.timer = setTimeout(() => {
+      if (document.visibilityState === 'visible') refreshHistory();
+      else state.history.timer = null; // görünür olunca visibilitychange yeniler
+    }, HISTORY_REFRESH_MS);
+  }
+
+  /** GET /api/history; uçuşta bir istek varsa bitince bir kez daha çalışır. */
+  async function refreshHistory() {
+    const history = state.history;
+    if (history.inFlight) {
+      history.queued = true;
+      return;
+    }
+    history.inFlight = true;
+    history.queued = false;
+    clearTimeout(history.timer);
+    try {
+      const data = await api.history(HISTORY_LIMIT);
+      history.entries = Array.isArray(data) ? data : [];
+      history.loaded = true;
+      renderHistory(history.entries);
+      updateDuplicateWarning();
+    } catch (err) {
+      if (!history.loaded) {
+        setHistoryStatus(`Geçmiş yüklenemedi: ${err.message || NETWORK_ERROR_MESSAGE}`, 'error');
+      }
+    } finally {
+      history.inFlight = false;
+      history.lastFetch = Date.now();
+      if (history.queued) {
+        refreshHistory();
+      } else {
+        scheduleHistoryRefresh();
+      }
+    }
+  }
+
+  function setHistoryStatus(message, variant = '') {
+    if (els.historyStatus.textContent !== message) els.historyStatus.textContent = message;
+    els.historyStatus.hidden = !message;
+    if (variant) {
+      els.historyStatus.dataset.state = variant;
+    } else {
+      delete els.historyStatus.dataset.state;
+    }
+  }
+
+  function historySignature(entries) {
+    const retrying = Array.from(state.retrying).sort().join(',');
+    return `${retrying}|${JSON.stringify(entries)}`;
+  }
+
+  function renderHistory(entries, { force = false } = {}) {
+    const signature = historySignature(entries);
+    if (!force && signature === state.history.signature) return; // değişiklik yok → DOM'a dokunma
+    state.history.signature = signature;
+
+    if (!entries.length) {
+      els.historyList.replaceChildren();
+      els.historyList.hidden = true;
+      setHistoryStatus('Henüz kayıt yok', 'empty');
+      return;
+    }
+
+    // Yeniden çizimde odağı aynı düğmeye/bağlantıya geri ver
+    const active = document.activeElement;
+    const focusKey =
+      active && els.historyList.contains(active) && active.dataset.focusKey ? active.dataset.focusKey : '';
+
+    const fragment = document.createDocumentFragment();
+    entries.forEach((entry) => fragment.appendChild(createHistoryCard(entry)));
+    els.historyList.replaceChildren(fragment);
+    els.historyList.hidden = false;
+    setHistoryStatus('');
+
+    if (focusKey) {
+      const target = Array.from(els.historyList.querySelectorAll('[data-focus-key]')).find(
+        (el) => el.dataset.focusKey === focusKey,
+      );
+      if (target && !target.disabled) target.focus({ preventScroll: true });
+    }
+  }
+
+  function createHistoryCard(entry) {
+    const title = entryTitle(entry);
+    const status = ENTRY_STATUS[entry.status] ? entry.status : 'pending';
+    const meta = ENTRY_STATUS[status];
+
+    const card = document.createElement('li');
+    card.className = 'history-card';
+    card.dataset.id = String(entry.id);
+    card.dataset.status = status;
+
+    const poster = document.createElement('div');
+    poster.className = 'history-poster';
+    poster.appendChild(createPoster(entry.poster_url, title));
+
+    const badge = document.createElement('span');
+    badge.className = 'history-badge';
+    badge.dataset.status = status;
+    badge.setAttribute('role', 'img');
+    const tooltip = status === 'failed' && entry.error ? `${meta.label}: ${entry.error}` : meta.label;
+    badge.title = tooltip;
+    badge.setAttribute('aria-label', `Durum: ${tooltip}`);
+    badge.textContent = meta.icon;
+    poster.appendChild(badge);
+
+    const body = document.createElement('div');
+    body.className = 'history-body';
+
+    const titleEl = document.createElement('p');
+    titleEl.className = 'history-name';
+    titleEl.textContent = title;
+    titleEl.title = entry.year != null ? `${title} (${entry.year})` : title;
+
+    const date = document.createElement('p');
+    date.className = 'history-date';
+    const time = document.createElement('time');
+    time.dateTime = entry.watched_date || '';
+    time.textContent = formatDateTr(entry.watched_date);
+    date.appendChild(time);
+
+    body.append(titleEl, date);
+
+    const extras = document.createElement('p');
+    extras.className = 'history-extras';
+    if (typeof entry.rating === 'number') {
+      const rating = document.createElement('span');
+      rating.className = 'history-rating';
+      rating.textContent = `★ ${formatRating(entry.rating)}`;
+      rating.setAttribute('aria-label', `${formatRating(entry.rating)} yıldız`);
+      extras.appendChild(rating);
+    }
+    if (entry.liked) {
+      const like = document.createElement('span');
+      like.className = 'history-like';
+      like.setAttribute('role', 'img');
+      like.setAttribute('aria-label', 'Beğenildi');
+      like.title = 'Beğenildi';
+      like.textContent = '♥';
+      extras.appendChild(like);
+    }
+    if (entry.rewatch) {
+      const rewatch = document.createElement('span');
+      rewatch.className = 'history-rewatch';
+      rewatch.setAttribute('role', 'img');
+      rewatch.setAttribute('aria-label', 'Yeniden izleme');
+      rewatch.title = 'Yeniden izleme';
+      rewatch.textContent = '↻';
+      extras.appendChild(rewatch);
+    }
+    if (extras.childNodes.length) body.appendChild(extras);
+
+    if (status === 'failed') {
+      const retrying = state.retrying.has(entry.id);
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'history-retry';
+      retry.dataset.focusKey = `retry-${entry.id}`;
+      retry.disabled = retrying;
+      retry.textContent = retrying ? 'Deneniyor…' : 'Tekrar dene';
+      retry.setAttribute('aria-label', `${title} için tekrar dene`);
+      retry.addEventListener('click', () => retryEntry(entry.id, title));
+      body.appendChild(retry);
+    }
+
+    const link = document.createElement('a');
+    link.className = 'history-link';
+    link.href = entry.letterboxd_url || letterboxdFallbackUrl(entry.tmdb_id);
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.dataset.focusKey = `link-${entry.id}`;
+    link.textContent = "Letterboxd'da aç ↗";
+    link.setAttribute('aria-label', `${title} — Letterboxd'da aç`);
+    body.appendChild(link);
+
+    card.append(poster, body);
+    return card;
+  }
+
+  // =========================================================
+  // Mükerrer kayıt uyarısı (son alınan geçmiş verisinden, yeni istek yok)
+  // =========================================================
+
+  function updateDuplicateWarning() {
+    if (!state.modal.open || !state.modal.movie) {
+      els.duplicateWarning.hidden = true;
+      return;
+    }
+    const tmdbId = Number(state.modal.movie.tmdb_id);
+    const date = els.dateInput.value;
+    const duplicate = state.history.entries.some(
+      (entry) =>
+        Number(entry.tmdb_id) === tmdbId &&
+        entry.watched_date === date &&
+        (entry.status === 'done' || entry.status === 'pending'),
+    );
+    els.duplicateWarning.hidden = !duplicate;
+  }
+
+  // =========================================================
+  // Durum çubuğu
+  // =========================================================
+
+  function scheduleStatusRefresh() {
+    clearTimeout(state.status.timer);
+    state.status.timer = setTimeout(() => {
+      if (document.visibilityState === 'visible') refreshStatus();
+      else state.status.timer = null;
+    }, STATUS_REFRESH_MS);
+  }
+
+  async function refreshStatus() {
+    const status = state.status;
+    if (status.inFlight) {
+      status.queued = true;
+      return;
+    }
+    status.inFlight = true;
+    status.queued = false;
+    clearTimeout(status.timer);
+    try {
+      renderStatus((await api.status()) || {});
+    } catch (err) {
+      renderStatusError(err.message || NETWORK_ERROR_MESSAGE);
+    } finally {
+      status.inFlight = false;
+      status.lastFetch = Date.now();
+      if (status.queued) {
+        refreshStatus();
+      } else {
+        scheduleStatusRefresh();
+      }
+    }
+  }
+
+  function setBadge(badge, srEl, ok, tooltip) {
+    badge.dataset.ok = ok == null ? 'unknown' : String(Boolean(ok));
+    badge.title = tooltip;
+    srEl.textContent = `: ${tooltip}`;
+  }
+
+  function renderStatus(data) {
+    const tmdbOk = Boolean(data.tmdb_ok);
+    setBadge(
+      els.statusTmdb,
+      els.statusTmdbSr,
+      tmdbOk,
+      data.tmdb_detail || (tmdbOk ? 'TMDB bağlantısı çalışıyor' : 'TMDB kullanılamıyor'),
+    );
+
+    const lbOk = Boolean(data.letterboxd_ok);
+    const lbDefault = lbOk
+      ? `Oturum açık${data.letterboxd_username ? ` (@${data.letterboxd_username})` : ''}`
+      : 'Letterboxd oturumu yok';
+    setBadge(els.statusLetterboxd, els.statusLetterboxdSr, lbOk, data.letterboxd_detail || lbDefault);
+    els.statusLetterboxdNote.hidden = lbOk;
+
+    const pending = Number(data.pending_count) || 0;
+    const failed = Number(data.failed_count) || 0;
+    const parts = [];
+    if (pending) parts.push(`${pending} bekliyor`);
+    if (failed) parts.push(`${failed} hata`);
+    els.statusCounts.textContent = parts.join(' · ');
+    els.statusCounts.hidden = parts.length === 0;
+
+    const empty = pending + failed === 0;
+    els.csvLink.setAttribute('aria-disabled', String(empty));
+    els.csvLink.title = empty
+      ? 'Bekleyen veya başarısız kayıt yok'
+      : "Bekleyen ve başarısız kayıtları Letterboxd içe aktarma CSV'si olarak indir";
+  }
+
+  function renderStatusError(message) {
+    const tooltip = `Durum alınamadı: ${message}`;
+    setBadge(els.statusTmdb, els.statusTmdbSr, null, tooltip);
+    setBadge(els.statusLetterboxd, els.statusLetterboxdSr, null, tooltip);
+    els.statusLetterboxdNote.hidden = true;
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState !== 'visible') return;
+    const now = Date.now();
+    if (!state.history.timer && now - state.history.lastFetch >= HISTORY_REFRESH_MS) refreshHistory();
+    if (!state.status.timer && now - state.status.lastFetch >= STATUS_REFRESH_MS) refreshStatus();
   }
 
   // =========================================================
@@ -929,7 +1508,14 @@
     els.rating.addEventListener('click', onRatingClick);
     els.rating.addEventListener('keydown', onRatingKeydown);
 
+    els.dateInput.addEventListener('input', updateDuplicateWarning);
+    els.dateInput.addEventListener('change', updateDuplicateWarning);
+
     document.addEventListener('keydown', onDocumentKeydown);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    refreshHistory();
+    refreshStatus();
 
     if (document.activeElement !== els.searchInput) els.searchInput.focus();
   }

@@ -12,7 +12,25 @@
 <body>
   <div id="page" class="page">
     <header class="site-header">
-      <h1 class="site-title">Letterboxd Hızlı Günlük</h1>
+      <div class="header-top">
+        <h1 class="site-title">Letterboxd Hızlı Günlük</h1>
+
+        <div id="status-bar" class="status-bar" aria-label="Bağlantı durumu">
+          <span id="status-tmdb" class="status-badge" data-ok="unknown" title="Durum yükleniyor…">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-name">TMDB</span>
+            <span id="status-tmdb-sr" class="visually-hidden">: durum yükleniyor</span>
+          </span>
+          <span id="status-letterboxd" class="status-badge" data-ok="unknown" title="Durum yükleniyor…">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-name">Letterboxd</span>
+            <span id="status-letterboxd-sr" class="visually-hidden">: durum yükleniyor</span>
+          </span>
+          <span id="status-letterboxd-note" class="status-note" hidden>Oturum yok — scripts/login.py</span>
+          <span id="status-counts" class="status-counts" hidden></span>
+          <a id="csv-link" class="csv-link" href="/api/export.csv" download aria-disabled="true">CSV indir</a>
+        </div>
+      </div>
       <div class="search">
         <label for="search-input" class="visually-hidden">Film ara</label>
         <input
@@ -36,8 +54,11 @@
       <p id="search-status" class="search-status" role="status" aria-live="polite"></p>
       <ul id="results" class="results" role="listbox" aria-label="Arama sonuçları" hidden></ul>
 
-      <!-- Faz 3: "Son eklenenler" şeridi buraya gelecek -->
-      <section id="history" hidden></section>
+      <section id="history" class="history" aria-labelledby="history-title">
+        <h2 id="history-title" class="history-title">Son eklenenler</h2>
+        <p id="history-status" class="history-status" role="status">Yükleniyor…</p>
+        <ul id="history-list" class="history-list" aria-label="Son eklenenler şeridi" hidden></ul>
+      </section>
     </main>
   </div>
 
@@ -107,17 +128,17 @@
           <textarea id="review" class="input textarea" name="review" rows="3" maxlength="10000" placeholder="Kısa bir not…"></textarea>
         </div>
 
+        <p id="duplicate-warning" class="duplicate-warning" role="status" hidden>Bu film bu tarihte zaten eklenmiş görünüyor.</p>
+
         <p id="form-error" class="form-error" role="alert" hidden></p>
 
         <div class="form-actions">
           <button id="submit-button" class="btn-primary" type="submit">Günlüğe Ekle</button>
         </div>
       </form>
-
-      <p id="phase-note" class="phase-note">Faz 1: kayıt yalnızca yerel veritabanına yazılır.</p>
     </div>
   </div>
 
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="toasts" class="toast-stack" aria-live="polite" aria-relevant="additions text" aria-label="Bildirimler"></div>
 </body>
 </html>

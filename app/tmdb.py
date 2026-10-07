@@ -19,6 +19,7 @@ LANGUAGE = "tr-TR"
 MAX_RESULTS = 20
 SEARCH_CACHE_TTL = 60.0
 SEARCH_CACHE_MAX = 256
+PING_CACHE_TTL = 10.0
 TIMEOUT_SECONDS = 10.0
 
 # httpx INFO seviyesinde istek URL'sini (api_key dahil) loglar; bunu kapat.
@@ -71,6 +72,7 @@ class TMDBClient:
         self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout)
         self._cache_ttl = cache_ttl
         self._search_cache: dict[str, tuple[float, list[SearchResult]]] = {}
+        self._ping_cache: tuple[float, tuple[bool, str | None]] | None = None
 
     def __repr__(self) -> str:  # anahtar repr'e girmesin
         return f"TMDBClient(configured={self.configured})"
@@ -106,6 +108,21 @@ class TMDBClient:
         if not isinstance(data, dict):
             raise TMDBError("TMDB'den beklenmeyen yanıt alındı.")
         return data
+
+    async def ping(self) -> tuple[bool, str | None]:
+        """Anahtar geçerli mi: /configuration çağrısı (10 sn önbellek). Dönüş: (ok, Türkçe açıklama|None)."""
+        if not self._api_key:
+            return False, TMDBNotConfigured().message
+        now = time.monotonic()
+        if self._ping_cache and self._ping_cache[0] > now:
+            return self._ping_cache[1]
+        try:
+            await self._get("/configuration", {})
+            result: tuple[bool, str | None] = (True, None)
+        except TMDBError as exc:
+            result = (False, exc.message)
+        self._ping_cache = (now + PING_CACHE_TTL, result)
+        return result
 
     async def search_movies(self, q: str) -> list[SearchResult]:
         query = (q or "").strip()

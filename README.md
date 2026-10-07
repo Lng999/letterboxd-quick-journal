@@ -8,12 +8,13 @@ Ayrıntılı tanım için `PROJECT.md`, API sözleşmesi için `CONTRACT.md`.
 
 | Faz | İçerik | Durum |
 |---|---|---|
-| 1 | TMDB arama proxy'si, posterli ızgara, kayıt modalı → SQLite | ✅ Tamam (kayıtlar `pending` olarak SQLite'a yazılır) |
-| 2 | Playwright ile Letterboxd'a otomatik ekleme, `scripts/login.py` | ⏳ Bekliyor |
-| 3 | CSV dışa aktarma, son eklenenler şeridi, tekrar dene, `/api/status` | ⏳ Bekliyor |
+| 1 | TMDB arama proxy'si, posterli ızgara, kayıt modalı → SQLite | ✅ Tamam |
+| 2 | Playwright ile Letterboxd'a otomatik ekleme, `scripts/login.py`, kuyruk işçisi | 🟡 Backend hazır — **canlı yazma, `inspect_form.py` doğrulamasından sonra** |
+| 3 | CSV dışa aktarma, tekrar dene, `/api/status`, yerel erişim koruması | ✅ Backend tamam (arayüz şeridi ayrı) |
 | 4 | Cilalama (karanlık tema, mobil, mükerrer kayıt uyarısı) | ⏳ Bekliyor |
 
-> Faz 1'de "Günlüğe Ekle" filmi **henüz Letterboxd'a göndermez**; sadece yerel veritabanına kaydeder.
+> Seçicilerin bir kısmı giriş yapılmış sayfada henüz doğrulanmadı (`app/selectors.py` içinde
+> `[varsayım]` etiketli). İlk gerçek kayıttan önce **mutlaka** "Kuru çalıştırma" adımını uygula.
 
 ## Kurulum
 
@@ -36,7 +37,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Faz 2 için (şimdi gerekmez) Playwright tarayıcısı ayrıca indirilir:
+Faz 2 için Playwright'ın Chromium'u ayrıca indirilir (bir kez):
 
 ```bash
 .venv/bin/playwright install chromium
@@ -51,8 +52,9 @@ cp .env.example .env
 | Değişken | Açıklama |
 |---|---|
 | `TMDB_API_KEY` | **Zorunlu.** TMDB v3 API anahtarı. |
-| `LETTERBOXD_USERNAME` | Letterboxd kullanıcı adın (Faz 2). Şifre hiçbir yerde istenmez. |
-| `HEADLESS` | Faz 2 tarayıcısı görünmez mi çalışsın (`true`/`false`). |
+| `LETTERBOXD_USERNAME` | Letterboxd kullanıcı adın (`/api/status` rozetinde). Şifre hiçbir yerde istenmez. |
+| `HEADLESS` | Faz 2 tarayıcısı görünmez mi çalışsın (`true`/`false`). Hata ayıklarken `false`. |
+| `AUTH_DIR` | (İsteğe bağlı) tarayıcı profili + oturum dosyaları klasörü, varsayılan `auth`. |
 | `DB_PATH` | SQLite dosyası; göreli yol proje köküne göre çözülür (varsayılan `journal.db`). |
 | `PORT` | Sunucu portu (varsayılan `8000`). |
 
@@ -77,24 +79,95 @@ veya
 
 Ardından tarayıcıda: http://127.0.0.1:8000
 
+
+## Faz 2 — Letterboxd'a otomatik ekleme
+
+Nasıl çalışır: "Günlüğe Ekle" → kayıt SQLite'a `pending` yazılır ve hemen döner; arka plandaki
+**işçi** kayıtları **sırayla** (aynı anda tek tarayıcı, işler arası 2–4 sn) Playwright ile
+`https://letterboxd.com/tmdb/{id}/` sayfasını açıp günlük formunu doldurarak kaydeder.
+Sonuç `done` ya da `failed` + Türkçe hata olur (arayüz `GET /api/log/{id}` ile izler).
+
+Tarayıcı oturumu **kalıcı bir Chromium profilinde** tutulur: `auth/chromium-profile/`
+(`login.py` ve sunucu aynı profili kullanır). Ayrıca `auth/storage_state.json` ve
+`auth/session_meta.json` (yalnızca çerez **adları**, kayıt zamanı, kullanıcı adı) yazılır, izinler `0600`.
+
+### 1) Giriş (bir kez; oturum düşünce tekrar)
+
+Sunucu çalışıyorsa **önce durdur** (profil aynı anda iki süreçte açılamaz).
+
+```bash
+.venv/bin/python scripts/login.py            # en fazla 10 dk bekler; --timeout 900 ile uzatılır
+```
+
+Görünür bir Chromium açılır ve giriş sayfasına gider. Giriş işlemini **kendin** yap;
+betik hiçbir giriş bilgisi istemez, okumaz, yazmaz. Giriş algılanınca
+`Oturum kaydedildi: kullanıcı adı X` yazar ve kapanır.
+
+### 2) Kuru çalıştırma — ilk canlı yazmadan önce ZORUNLU
+
+```bash
+.venv/bin/python scripts/inspect_form.py --tmdb 278 --date 2026-10-01 --rating 4.5 --liked --review "deneme" --headed
+```
+
+Formu doldurur ama **Save'e asla basmaz**. Çıktıda tüm `frm-*` alanlarının son değerleri,
+görünen tarih etiketi, puan durumu ve uyarılar yazılır; ayrıca:
+
+- `auth/last-dry-run.png` — formun ekran görüntüsü
+- `auth/last-modal.html` — modal (ve hata durumunda kenar çubuğu) HTML'i, CSRF maskeli
+
+Kontrol listesi: tarih etiketi doğru gün/ay mı, `frm-rating` = puan×2 mi, `liked`/`frm-rewatch`
+istenen gibi mi, `frm-viewingable-uid` doğru film mi, uyarı listesi boş mu (değilse çıkış kodu 3).
+Bir seçici tutmazsa yalnızca `app/selectors.py` güncellenir. Bu adım temiz geçmeden
+gerçek hesaba ilk test kaydını yapma; ilk kayıt sonradan silebileceğin tek bir filmle yapılır.
+
+### 3) Çalıştır
+
+```bash
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+İlk denemeleri görünür modda yap: `.env` içinde `HEADLESS=false`.
+
+**Cloudflare notu:** Letterboxd bazı sayfalarda Cloudflare doğrulaması gösterir. `cf_clearance`
+çerezi tarayıcı kimliğine (UA) ve IP'ye bağlıdır; bu yüzden kod UA'yı değiştirmez ve görünmez mod da
+aynı Chromium'u (`channel="chromium"`, yeni headless) kullanır. Yine de engellenirse
+`HEADLESS=false` ile çalıştır veya `login.py`'yi tekrar çalıştırıp doğrulamayı görünür tarayıcıda geç.
+IP değişince (VPN, ağ değişimi) doğrulama yeniden istenebilir.
+
+## Faz 3 — Yedek: CSV ve durum
+
+- `GET /api/export.csv` → `pending` + `failed` kayıtlar, Letterboxd içe aktarma biçiminde
+  (`tmdbID,Title,Year,WatchedDate,Rating,Rewatch,Review`; puan 0.5–5, tırnak `\"` ile kaçışlı).
+  `?status=failed` veya `?status=pending` ile filtrelenir.
+- İçe aktarma: https://letterboxd.com/import/ sayfasına dosyayı yükle, eşleşmeleri kontrol edip onayla.
+  (Geri alma yok; aynı film + aynı tarih varsa Letterboxd günceller. Beğeni sütunu CSV'de desteklenmez.)
+- `POST /api/log/{id}/retry` → başarısız kaydı tekrar kuyruğa alır (202); eklenmiş kayıt 409.
+- `GET /api/status` → TMDB anahtarı (10 sn önbellekli `/configuration` kontrolü) ve Letterboxd
+  oturum **dosyası** kontrolü (siteye istek atmaz). `?live=1` → işçi kilidi altında tek bir
+  canlı sayfa kontrolü (15 sn önbellek).
+
 ## Test
 
 ```bash
 .venv/bin/pytest
 ```
 
-Testler gerçek TMDB'ye istek atmaz (respx ile taklit edilir) ve geçici bir veritabanı kullanır.
+Testler gerçek TMDB'ye istek atmaz (respx ile taklit edilir), geçici veritabanı ve geçici `auth/`
+kullanır. Letterboxd testlerinde sahte istemci kullanılır; Playwright hiç başlatılmaz.
 
-## API (Faz 1)
+## API
 
 | Metot | Yol | Açıklama |
 |---|---|---|
 | GET | `/` | Arayüz (`static/index.html`) |
 | GET | `/api/search?q=` | TMDB arama (en az 2 karakter, popülerliğe göre, en fazla 20) |
 | GET | `/api/movie/{tmdb_id}` | Film detayı (yönetmen dahil) |
-| POST | `/api/log` | Günlük kaydı oluşturur → 201, `status: "pending"` |
-| GET | `/api/log/{id}` | Tek kayıt |
+| POST | `/api/log` | Kaydı oluşturur → 201 `pending`, işçi kuyruğuna ekler |
+| GET | `/api/log/{id}` | Tek kayıt (`pending` / `done` / `failed` + `error`) |
+| POST | `/api/log/{id}/retry` | Tekrar dene → 202; eklenmiş kayıt 409; yoksa 404 |
 | GET | `/api/history?limit=20` | Son kayıtlar (1–100) |
+| GET | `/api/export.csv?status=` | Letterboxd içe aktarma CSV'si (bekleyen + başarısız) |
+| GET | `/api/status?live=` | TMDB + Letterboxd oturum durumu, bekleyen/başarısız sayıları |
 
 Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0.0.1:8000/docs
 
@@ -109,6 +182,14 @@ Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0
 | Kayıtta `422` | Puan 0.5'in katı ve 0.5–5.0 arası olmalı; tarih gelecekte olamaz; yorum en fazla 10000 karakter. |
 | `Address already in use` | Port dolu. `.env` içinde `PORT` değiştir veya `--port 8001` ile başlat. |
 | `ModuleNotFoundError: app` | Komutu proje kök klasöründen çalıştır. |
+| "Oturum süresi doldu, python scripts/login.py çalıştır." | Oturum dosyası yok/süresi geçmiş ya da Letterboxd girişsiz gösterdi. Sunucuyu durdur, `login.py` çalıştır, sonra kaydı "Tekrar dene". |
+| "Tarayıcı profili kullanımda; sunucuyu durdurup tekrar dene." | `auth/chromium-profile/` başka süreçte açık (sunucu, `login.py` veya `inspect_form.py`). Diğerini kapat. Çökme sonrası kalırsa `auth/chromium-profile/Singleton*` dosyalarını sil. |
+| "Cloudflare doğrulaması engelledi; HEADLESS=false ile dene." | `.env` → `HEADLESS=false`; gerekirse `login.py` ile doğrulamayı görünür tarayıcıda geç. |
+| "Film Letterboxd'da bulunamadı…" | TMDB id Letterboxd'da yok. Kayıttaki "Letterboxd'da aç" bağlantısıyla elle ekle veya CSV ile içe aktar. |
+| "Letterboxd sayfası beklenen sürede yanıt vermedi (adım: …)" | Seçici tutmamış olabilir: `auth/last-error.png`'ye bak, `inspect_form.py --headed` çalıştır. |
+| "Görünen tarih etiketi … uyuşmuyor" / "Puan ayarlanamadı" | Form beklenen gibi dolmadı; kayıt yapılmadı. `inspect_form.py` ile incele, `app/selectors.py`'yi güncelle. |
+| "Chromium kurulu değil" | `.venv/bin/playwright install chromium` |
+| İstek `403` "yalnızca yerel erişime açıktır" | Uygulamaya 127.0.0.1 / localhost dışından erişiliyor; tasarım gereği engellenir. |
 
 ## Güvenlik notları
 
@@ -116,4 +197,10 @@ Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0
 - TMDB anahtarı yalnızca backend'de kalır; tarayıcı `/api/search` üzerinden backend'e sorar,
   anahtar tarayıcıya hiç gönderilmez, loglanmaz ve hata mesajlarına konmaz.
 - `.env`, `auth/` ve `*.db` dosyaları `.gitignore` içindedir; git'e girmez.
-- Uygulama Letterboxd şifreni hiçbir zaman istemez veya saklamaz (Faz 2'de giriş elle yapılır).
+- Uygulama Letterboxd şifreni hiçbir zaman istemez veya saklamaz; giriş görünür tarayıcıda elle yapılır.
+- İstemci adresi loopback (127.0.0.1 / ::1) değilse veya `Host` başlığı yerel değilse her istek 403 döner
+  (yanlışlıkla 0.0.0.0'a bağlansa ve DNS rebinding denense bile).
+- Oturum dosyaları (`auth/storage_state.json`, `auth/session_meta.json`) `0600` izinle yazılır;
+  çerez değerleri hiçbir loga, hata mesajına veya API yanıtına girmez. `session_meta.json` yalnızca çerez adlarını tutar.
+- `auth/` klasörü (profil, ekran görüntüleri, modal HTML'i) kişisel veri içerir; paylaşma.
+- Otomasyon yalnızca kendi hesabında, tek tek ve insan hızına yakın çalışır (döngü/toplu istek yok).
