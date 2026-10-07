@@ -31,6 +31,13 @@ CLOUDFLARE_MESSAGE = "Cloudflare doğrulaması engelledi; HEADLESS=false ile den
 PROFILE_LOCKED_MESSAGE = "Tarayıcı profili kullanımda; sunucuyu durdurup tekrar dene."
 BROWSER_MISSING_MESSAGE = "Chromium kurulu değil. Şunu çalıştır: .venv/bin/playwright install chromium"
 NO_SESSION_FILE_MESSAGE = "Oturum dosyası yok. python scripts/login.py çalıştır."
+SAVE_UNVERIFIED_MESSAGE = (
+    "Kayıt gönderildi ama sonuç doğrulanamadı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene."
+)
+SESSION_COOKIE_UNVERIFIED_DETAIL = (
+    "Oturum dosyası var; çerez adı doğrulanmadı (canlı doğrulama için /api/status?live=1)."
+)
+SAVE_STEP = "kaydetme"
 
 PROFILE_DIRNAME = "chromium-profile"
 STORAGE_STATE_FILENAME = "storage_state.json"
@@ -76,6 +83,16 @@ class CloudflareBlocked(LetterboxdError):
 
 class ProfileLocked(LetterboxdError):
     def __init__(self, message: str = PROFILE_LOCKED_MESSAGE) -> None:
+        super().__init__(message)
+
+
+class SaveUnverified(LetterboxdError):
+    """Save'e TIKLANDIKTAN sonra sonuç doğrulanamadı: kayıt Letterboxd'a yazılmış olabilir.
+
+    Otomatik yeniden deneme YAPILMAZ (mükerrer kayıt riski); kullanıcı günlüğü kontrol etmeli.
+    """
+
+    def __init__(self, message: str = SAVE_UNVERIFIED_MESSAGE) -> None:
         super().__init__(message)
 
 
@@ -166,6 +183,9 @@ def check_session_file(auth_dir: Path | None = None, *, now: float | None = None
         )
     if not any(_cookie_alive(c, now) for c in candidates):
         return SessionStatus(False, username, SESSION_EXPIRED_MESSAGE)
+    if not S.SESSION_COOKIE_NAMES:
+        # Asıl oturum çerezinin adı bilinmiyor → sezgisel sonuç; kesin "giriş yapılmış" denemez.
+        return SessionStatus(True, username, SESSION_COOKIE_UNVERIFIED_DETAIL)
     return SessionStatus(True, username, None)
 
 
@@ -416,6 +436,8 @@ class LetterboxdClient:
                 return await self._fill_and_save(page, entry, dry_run=dry_run, step_ref=step_ref)
             except PlaywrightTimeoutError:
                 await self._dump_debug(page, dry_run)
+                if step_ref[0] == SAVE_STEP:
+                    raise SaveUnverified() from None
                 raise LetterboxdError(
                     f"Letterboxd sayfası beklenen sürede yanıt vermedi (adım: {step_ref[0]}). "
                     f"HEADLESS=false ile dene; ekran görüntüsü: auth/{ERROR_SCREENSHOT}."
@@ -423,6 +445,13 @@ class LetterboxdClient:
             except LetterboxdError:
                 await self._dump_debug(page, dry_run)
                 raise
+            except Exception as exc:
+                if step_ref[0] != SAVE_STEP:
+                    raise
+                # Save'e basıldıktan sonraki her beklenmedik hata belirsizdir (kayıt yazılmış olabilir).
+                log.warning("Kaydetme adımında %s; sonuç belirsiz", type(exc).__name__)
+                await self._dump_debug(page, dry_run)
+                raise SaveUnverified() from None
             finally:
                 try:
                     await context.close()
@@ -553,7 +582,13 @@ class LetterboxdClient:
             }
 
         # 7) Kaydet
-        step_ref[0] = "kaydetme"
+        step_ref[0] = SAVE_STEP
+        return await self._save_and_verify(page, film_slug=film_slug, film_lid=film_lid)
+
+    async def _save_and_verify(self, page: Any, *, film_slug: str, film_lid: Any) -> dict:
+        """Save'e basar ve sonucu doğrular. Bu noktadan sonra sonuç belirsizse SaveUnverified."""
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
         log.info("Save'e basılıyor")
         save = page.locator(S.SAVE_BUTTON_ENABLED).first
         status_code: int | None = None
@@ -594,10 +629,14 @@ class LetterboxdClient:
             return {"ok": True, "log_entry_id": None, "film_slug": film_slug, "film_lid": film_lid}
         except PlaywrightTimeoutError:
             pass
-        detail = f"HTTP {status_code}" if status_code is not None else "yanıt yok"
+        if status_code is None or status_code == 200 or status_code >= 500:
+            # Ne kullanılabilir API yanıtı ne başarı mesajı: kayıt yazılmış OLABİLİR.
+            log.info("Kayıt sonucu belirsiz (HTTP %s)", status_code if status_code is not None else "yanıt yok")
+            raise SaveUnverified()
+        detail = f"HTTP {status_code}"
         if short_msg:
             detail += f": {short_msg}"
-        raise LetterboxdError(f"Letterboxd kaydı doğrulanamadı ({detail}).")
+        raise LetterboxdError(f"Letterboxd kaydı reddetti ({detail}).")
 
     async def _refresh_session_files(self, page: Any) -> None:
         """Başarılı işten sonra oturum dosyalarını tazeler (dosya kontrolü güncel kalsın). Hata yutulur."""

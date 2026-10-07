@@ -189,6 +189,8 @@ Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0
 | "Letterboxd sayfası beklenen sürede yanıt vermedi (adım: …)" | Seçici tutmamış olabilir: `auth/last-error.png`'ye bak, `inspect_form.py --headed` çalıştır. |
 | "Görünen tarih etiketi … uyuşmuyor" / "Puan ayarlanamadı" | Form beklenen gibi dolmadı; kayıt yapılmadı. `inspect_form.py` ile incele, `app/selectors.py`'yi güncelle. |
 | "Chromium kurulu değil" | `.venv/bin/playwright install chromium` |
+| "Sunucu kapanırken işlem yarım kaldı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene." | Sunucu bir kayıt işlenirken durdu (veya açılışta yarım kalmış `pending` kayıt bulundu). Kayıt Letterboxd'a yazılmış OLABİLİR; otomatik yeniden denenmez. Önce Letterboxd günlüğüne bak: kayıt varsa "Tekrar dene"ye BASMA (mükerrer kayıt olur); yoksa "Tekrar dene". |
+| "Kayıt gönderildi ama sonuç doğrulanamadı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene." | Save'e basıldı ama ne Letterboxd yanıtı ne başarı mesajı zamanında görüldü. Kayıt eklenmiş olabilir; günlüğü kontrol et, kayıt varsa "Tekrar dene"ye BASMA (mükerrer kayıt), yoksa "Tekrar dene". |
 | İstek `403` "yalnızca yerel erişime açıktır" | Uygulamaya 127.0.0.1 / localhost dışından erişiliyor; tasarım gereği engellenir. |
 
 ## Güvenlik notları

@@ -73,6 +73,7 @@ USERPANEL_TIMEOUT_MS = 15_000
 # Oturum çerezleri: storage_state.json içindeki letterboxd.com çerezleri.
 # TODO(bulunamadı): ASIL oturum çerezinin ADI araştırmada bulunamadı. login.py çerez ADLARINI
 #   (değersiz) auth/session_meta.json'a yazar; ad öğrenilince buraya eklenir ve kontrol kesinleşir.
+#   Boşken check_session_file ok=True döner ama detail'de "çerez adı doğrulanmadı" uyarısı verir.
 SESSION_COOKIE_NAMES: tuple[str, ...] = ()
 # Oturum çerezi OLMADIĞI bilinenler (ad boşken sezgisel kontrolde dışarıda bırakılır).
 #   com.xk72.webparts.csrf, cf_clearance [doğrulandı]; __cf_bm, _cfuvid ve analitik önekleri [varsayım].

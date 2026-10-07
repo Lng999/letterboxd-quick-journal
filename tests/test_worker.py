@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import date
+
+import pytest
 
 from app import db
 from app.letterboxd import (
     FILM_NOT_FOUND_MESSAGE,
+    SAVE_UNVERIFIED_MESSAGE,
     SESSION_EXPIRED_MESSAGE,
     FilmNotFound,
     LetterboxdError,
+    SaveUnverified,
     SessionExpired,
     SessionStatus,
 )
 from app.models import LogRequest
-from app.worker import LogWorker
+from app.worker import INTERRUPTED_MESSAGE, EntryAlreadyDone, LogWorker, redact
 from tests.conftest import FakeLetterboxdClient, drain, ok_session
 
 TODAY = date.today().isoformat()
@@ -73,13 +79,38 @@ def test_film_not_found_message(worker_client, fake_lb):
     assert got["error"] == FILM_NOT_FOUND_MESSAGE
 
 
-def test_unexpected_error_is_wrapped(worker_client, fake_lb):
-    fake_lb.default = RuntimeError("bir şey patladı\nikinci satır")
+def test_unexpected_error_uses_fixed_text(worker_client, fake_lb):
+    fake_lb.default = RuntimeError("/Users/x/proje/auth/storage_state.json açılamadı\ncookie=GIZLI")
     entry_id = worker_client.post("/api/log", json=_payload()).json()["id"]
     drain(worker_client)
     got = worker_client.get(f"/api/log/{entry_id}").json()
     assert got["status"] == "failed"
-    assert got["error"] == "Beklenmedik hata: RuntimeError: bir şey patladı ikinci satır"
+    assert got["error"] == "Beklenmedik hata (RuntimeError). Ayrıntı sunucu logunda."
+    assert "GIZLI" not in got["error"] and "auth/" not in got["error"]
+
+
+async def test_unexpected_error_log_is_redacted_and_truncated(db_path, caplog):
+    db.init_db(db_path)
+    e = db.insert_entry(LogRequest(**_payload()))
+    fake = FakeLetterboxdClient()
+    fake.default = ValueError("ilk satır görünür\nauth/storage_state.json\nSet-Cookie: sess=GIZLI\n" + "x" * 2000)
+    logger = logging.getLogger("letterboxd.worker")
+    logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.ERROR, logger="letterboxd.worker"):
+            got = await LogWorker(client=fake, session_checker=ok_session).process(e.id)
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert got.error == "Beklenmedik hata (ValueError). Ayrıntı sunucu logunda."
+    text = caplog.text
+    assert "ilk satır görünür" in text
+    assert "GIZLI" not in text and "storage_state" not in text
+    assert "x" * 600 not in text  # 500 karaktere kırpıldı
+
+
+def test_redact_helper():
+    out = redact("normal\n/home/u/auth/x.json\nmy COOKIE here\nstorage_state yazıldı\nson")
+    assert out.splitlines() == ["normal", "[redakte edildi]", "[redakte edildi]", "[redakte edildi]", "son"]
 
 
 def test_generic_letterboxd_error_and_unverified(worker_client, fake_lb):
@@ -90,7 +121,19 @@ def test_generic_letterboxd_error_and_unverified(worker_client, fake_lb):
     drain(worker_client)
     assert worker_client.get(f"/api/log/{a}").json()["error"] == "Puan ayarlanamadı (n10=9)."
     got_b = worker_client.get(f"/api/log/{b}").json()
-    assert got_b["status"] == "failed" and got_b["error"] == "Letterboxd kaydı doğrulanamadı."
+    assert got_b["status"] == "failed" and got_b["error"] == SAVE_UNVERIFIED_MESSAGE
+
+
+def test_save_unverified_message_is_written(worker_client, fake_lb):
+    fake_lb.default = SaveUnverified()
+    entry_id = worker_client.post("/api/log", json=_payload()).json()["id"]
+    drain(worker_client)
+    got = worker_client.get(f"/api/log/{entry_id}").json()
+    assert got["status"] == "failed"
+    assert got["error"] == (
+        "Kayıt gönderildi ama sonuç doğrulanamadı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene."
+    )
+    assert len(fake_lb.calls) == 1  # otomatik yeniden deneme yok
 
 
 def test_missing_session_file_fails_without_calling_client(worker_client, fake_lb, session_state):
@@ -157,37 +200,28 @@ def test_retry_stuck_pending_is_202_and_not_duplicated(client):
 # --- LogWorker doğrudan -------------------------------------------------------------
 
 
-async def test_startup_requeues_pending_when_session_file_ok(db_path):
+@pytest.mark.parametrize("session_ok", [True, False])
+async def test_startup_marks_pending_failed_and_does_not_requeue(db_path, session_ok):
     db.init_db(db_path)
     stuck = db.insert_entry(LogRequest(**_payload()))
+    other = db.insert_entry(LogRequest(**_payload(tmdb_id=2, title="B")))
+    db.update_entry_status(other.id, "failed", "eski hata")
     fake = FakeLetterboxdClient()
-    worker = LogWorker(client=fake, session_checker=ok_session, delay_range=(0.0, 0.0))
+    checker = ok_session if session_ok else (lambda: SessionStatus(False, None, "Oturum dosyası yok."))
+    worker = LogWorker(client=fake, session_checker=checker, delay_range=(0.0, 0.0))
     await worker.start()
     try:
-        await worker.drain(5)
-    finally:
-        await worker.stop()
-    assert db.get_entry(stuck.id).status == "done"
-    assert [e.id for e in fake.calls] == [stuck.id]
-
-
-async def test_startup_marks_pending_failed_without_session(db_path):
-    db.init_db(db_path)
-    stuck = db.insert_entry(LogRequest(**_payload()))
-    fake = FakeLetterboxdClient()
-    worker = LogWorker(
-        client=fake,
-        session_checker=lambda: SessionStatus(False, None, "Oturum dosyası yok."),
-        delay_range=(0.0, 0.0),
-    )
-    await worker.start()
-    try:
+        assert worker.queue.qsize() == 0 and not worker.is_tracked(stuck.id)
         await worker.drain(5)
     finally:
         await worker.stop()
     got = db.get_entry(stuck.id)
     assert got.status == "failed"
-    assert got.error == SESSION_EXPIRED_MESSAGE
+    assert got.error == (
+        "Sunucu kapanırken işlem yarım kaldı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene."
+    )
+    assert got.error == INTERRUPTED_MESSAGE
+    assert db.get_entry(other.id).error == "eski hata"  # failed kayıtlara dokunulmaz
     assert fake.calls == []
 
 
@@ -225,3 +259,119 @@ async def test_worker_waits_between_jobs(db_path, monkeypatch):
         await worker.stop()
     # İlk işten önce bekleme yok; ikinci işten önce 2-4 sn arası bekleme.
     assert len(sleeps) == 1 and 1.9 < sleeps[0] <= 4.0
+
+
+# --- retry atomikliği -----------------------------------------------------------------
+
+
+async def test_retry_tracked_entry_returns_current_without_requeue(db_path):
+    db.init_db(db_path)
+    e = db.insert_entry(LogRequest(**_payload()))
+    db.update_entry_status(e.id, "failed", "hata")
+    before = db.get_entry(e.id)
+    worker = LogWorker(client=FakeLetterboxdClient(), session_checker=ok_session)  # başlatılmadı: işlemez
+    worker.enqueue(e.id)  # işçi bu kaydı tutuyor (kuyrukta / işleniyor)
+    got = await worker.retry(e.id)
+    assert got == before  # DB'ye dokunulmadı
+    assert worker.queue.qsize() == 1
+
+
+async def test_concurrent_retries_enqueue_once(db_path):
+    db.init_db(db_path)
+    e = db.insert_entry(LogRequest(**_payload()))
+    db.update_entry_status(e.id, "failed", "hata")
+    worker = LogWorker(client=FakeLetterboxdClient(), session_checker=ok_session)
+    results = await asyncio.gather(*(worker.retry(e.id) for _ in range(5)))
+    assert all(r is not None and r.id == e.id for r in results)
+    assert worker.queue.qsize() == 1
+    got = db.get_entry(e.id)
+    assert got.status == "pending" and got.error is None
+
+
+async def test_retry_done_raises_and_missing_returns_none(db_path):
+    db.init_db(db_path)
+    e = db.insert_entry(LogRequest(**_payload()))
+    db.update_entry_status(e.id, "done")
+    worker = LogWorker(client=FakeLetterboxdClient(), session_checker=ok_session)
+    with pytest.raises(EntryAlreadyDone):
+        await worker.retry(e.id)
+    assert await worker.retry(424242) is None
+    assert worker.queue.qsize() == 0
+
+
+def test_retry_while_processing_is_not_duplicated(worker_client, fake_lb):
+    # İşlem sürerken gelen retry kaydı ikinci kez kuyruğa almamalı.
+    gate = {}
+
+    class SlowClient(FakeLetterboxdClient):
+        async def add_diary_entry(self, entry, *, dry_run=False):
+            gate["started"].set()
+            await gate["release"].wait()
+            return await super().add_diary_entry(entry, dry_run=dry_run)
+
+    slow = SlowClient()
+    worker = worker_client.app.state.worker
+    worker.client = slow
+
+    async def make_events():
+        gate["started"], gate["release"] = asyncio.Event(), asyncio.Event()
+
+    worker_client.portal.call(make_events)
+    entry_id = worker_client.post("/api/log", json=_payload()).json()["id"]
+    worker_client.portal.call(asyncio.wait_for, gate["started"].wait(), 5)
+    resp = worker_client.post(f"/api/log/{entry_id}/retry")
+    assert resp.status_code == 202 and resp.json()["status"] == "pending"
+    assert worker.queue.qsize() == 0  # işlenen kayıt kuyruğa ikinci kez girmedi
+    worker_client.portal.call(gate["release"].set)
+    drain(worker_client)
+    assert len(slow.calls) == 1
+    assert worker_client.get(f"/api/log/{entry_id}").json()["status"] == "done"
+
+
+# --- kapanış / iptal -------------------------------------------------------------------
+
+
+class _BlockingClient(FakeLetterboxdClient):
+    def __init__(self, delay: float | None = None) -> None:
+        super().__init__()
+        self.delay = delay
+        self.started = asyncio.Event()
+
+    async def add_diary_entry(self, entry, *, dry_run=False):
+        self.started.set()
+        if self.delay is None:
+            await asyncio.Event().wait()  # sonsuza dek bekler
+        await asyncio.sleep(self.delay)
+        return await super().add_diary_entry(entry, dry_run=dry_run)
+
+
+async def test_stop_cancels_after_grace_and_marks_failed(db_path):
+    db.init_db(db_path)
+    client = _BlockingClient(delay=None)
+    worker = LogWorker(client=client, session_checker=ok_session, delay_range=(0.0, 0.0), stop_grace=0.05)
+    await worker.start()
+    e = db.insert_entry(LogRequest(**_payload()))  # start()'tan sonra: açılış kurtarmasına girmez
+    worker.enqueue(e.id)
+    await asyncio.wait_for(client.started.wait(), 5)
+    await worker.stop()
+    got = db.get_entry(e.id)
+    assert got.status == "failed" and got.error == INTERRUPTED_MESSAGE
+
+
+async def test_stop_waits_for_active_job_within_grace(db_path):
+    db.init_db(db_path)
+    client = _BlockingClient(delay=0.1)
+    worker = LogWorker(client=client, session_checker=ok_session, delay_range=(0.0, 0.0), stop_grace=5)
+    await worker.start()
+    e = db.insert_entry(LogRequest(**_payload()))  # start()'tan sonra: açılış kurtarmasına girmez
+    worker.enqueue(e.id)
+    await asyncio.wait_for(client.started.wait(), 5)
+    await worker.stop()
+    assert db.get_entry(e.id).status == "done"
+
+
+async def test_stop_when_idle_is_immediate(db_path):
+    db.init_db(db_path)
+    worker = LogWorker(client=FakeLetterboxdClient(), session_checker=ok_session, stop_grace=30)
+    await worker.start()
+    await asyncio.wait_for(worker.stop(), 1)

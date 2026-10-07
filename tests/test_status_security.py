@@ -56,7 +56,10 @@ def test_status_with_fake_session_and_counts(client, tmdb_mock, isolated_auth):
 
     data = client.get("/api/status").json()
     assert data["letterboxd_ok"] is True
-    assert data["letterboxd_detail"] is None
+    # Oturum çerezi adı bilinmediği için sonuç kesin değil: uyarı detayı döner.
+    assert data["letterboxd_detail"] == (
+        "Oturum dosyası var; çerez adı doğrulanmadı (canlı doğrulama için /api/status?live=1)."
+    )
     assert data["letterboxd_username"] == "tester"
     assert data["pending_count"] == 1 and data["failed_count"] == 1
 

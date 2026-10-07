@@ -14,6 +14,7 @@
   const TOAST_EXIT_MS = 220;
   const POLL_INTERVAL_MS = 1500;
   const POLL_TIMEOUT_MS = 120000;
+  const REQUEST_TIMEOUT_MS = 10000; // tek yoklama / retry isteği için üst sınır
   const HISTORY_LIMIT = 20;
   const HISTORY_REFRESH_MS = 30000;
   const STATUS_REFRESH_MS = 60000;
@@ -22,6 +23,7 @@
   const RATING_MAX = 5;
   const STAR_COUNT = 5;
   const NETWORK_ERROR_MESSAGE = 'Sunucuya ulaşılamadı';
+  const REQUEST_TIMEOUT_MESSAGE = 'Sunucu zamanında yanıt vermedi';
   const STAR_PATH =
     'M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z';
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -161,15 +163,26 @@
     return Boolean(err) && err.name === 'AbortError';
   }
 
+  function isTimeoutError(err) {
+    return Boolean(err) && err.name === 'TimeoutError';
+  }
+
+  /** En fazla `ms` sonra kendiliğinden iptal olan sinyal (eski tarayıcıda zaman aşımı yok). */
+  function timeoutSignal(ms) {
+    if (typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') return undefined;
+    return AbortSignal.timeout(Math.max(1, Math.floor(ms)));
+  }
+
   // =========================================================
   // API
   // =========================================================
 
   class ApiError extends Error {
-    constructor(message, status) {
+    constructor(message, status, extra = {}) {
       super(message);
       this.name = 'ApiError';
       this.status = status;
+      this.timeout = Boolean(extra.timeout);
     }
   }
 
@@ -208,6 +221,7 @@
       text = await response.text();
     } catch (err) {
       if (isAbortError(err)) throw err;
+      if (isTimeoutError(err)) throw new ApiError(REQUEST_TIMEOUT_MESSAGE, 0, { timeout: true });
       throw new ApiError(NETWORK_ERROR_MESSAGE, 0);
     }
 
@@ -237,8 +251,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }),
-    getLog: (id) => requestJson(`/api/log/${encodeURIComponent(id)}`),
-    retryLog: (id) => requestJson(`/api/log/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+    getLog: (id, signal) => requestJson(`/api/log/${encodeURIComponent(id)}`, { signal }),
+    retryLog: (id, signal) =>
+      requestJson(`/api/log/${encodeURIComponent(id)}/retry`, { method: 'POST', signal }),
     history: (limit) => requestJson(`/api/history?limit=${encodeURIComponent(limit)}`),
     status: () => requestJson('/api/status'),
   };
@@ -1084,22 +1099,37 @@
     applyPollEntry(poll, entry);
   }
 
+  function pollRemainingMs(poll) {
+    return POLL_TIMEOUT_MS - (Date.now() - poll.startedAt);
+  }
+
+  /** Sonraki turu planlar; toplam süre dolduysa (fetch sonrası da) yoklamayı bitirir. */
   function schedulePoll(poll) {
+    if (poll.stopped) return;
+    if (pollRemainingMs(poll) <= 0) {
+      finishPollTimeout(poll);
+      return;
+    }
     poll.timer = setTimeout(() => runPoll(poll), POLL_INTERVAL_MS);
   }
 
   async function runPoll(poll) {
     if (poll.stopped) return;
-    if (Date.now() - poll.startedAt >= POLL_TIMEOUT_MS) {
+    const remaining = pollRemainingMs(poll);
+    if (remaining <= 0) {
       finishPollTimeout(poll);
       return;
     }
     try {
-      const entry = await api.getLog(poll.id);
+      const entry = await api.getLog(poll.id, timeoutSignal(Math.min(REQUEST_TIMEOUT_MS, remaining)));
       if (poll.stopped) return;
       applyPollEntry(poll, entry || {});
     } catch (err) {
       if (poll.stopped) return;
+      if (isAbortError(err) || (err && err.timeout)) {
+        schedulePoll(poll); // istek zaman aşımı — toplam süre dolmadıysa sonraki tur
+        return;
+      }
       if (err.status === 404) {
         stopPolling(poll.id);
         entryToast(poll.id, err.message || 'Kayıt bulunamadı.', { variant: 'error', detail: poll.title });
@@ -1156,7 +1186,7 @@
     state.retrying.add(id);
     if (state.history.loaded) renderHistory(state.history.entries, { force: true });
     try {
-      const entry = await api.retryLog(id);
+      const entry = await api.retryLog(id, timeoutSignal(REQUEST_TIMEOUT_MS));
       state.retrying.delete(id);
       const next = { ...(entry || {}), id, title: (entry && entry.title) || title };
       if (!next.status) next.status = 'pending';

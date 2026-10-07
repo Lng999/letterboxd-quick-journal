@@ -29,7 +29,10 @@ def test_error_messages_exact():
     assert str(lb.FilmNotFound()) == "Film Letterboxd'da bulunamadı. \"Letterboxd'da aç\" bağlantısını dene."
     assert str(lb.CloudflareBlocked()) == "Cloudflare doğrulaması engelledi; HEADLESS=false ile dene."
     assert str(lb.ProfileLocked()) == "Tarayıcı profili kullanımda; sunucuyu durdurup tekrar dene."
-    for cls in (lb.SessionExpired, lb.FilmNotFound, lb.CloudflareBlocked, lb.ProfileLocked):
+    assert str(lb.SaveUnverified()) == (
+        "Kayıt gönderildi ama sonuç doğrulanamadı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene."
+    )
+    for cls in (lb.SessionExpired, lb.FilmNotFound, lb.CloudflareBlocked, lb.ProfileLocked, lb.SaveUnverified):
         assert issubclass(cls, lb.LetterboxdError)
 
 
@@ -41,7 +44,13 @@ def test_check_session_file_missing(isolated_auth):
 def test_check_session_file_ok(isolated_auth):
     write_fake_session(isolated_auth, username="mustafa")
     st = lb.check_session_file(isolated_auth)
-    assert st.ok is True and st.username == "mustafa" and st.detail is None
+    # SESSION_COOKIE_NAMES boş → ok ama "çerez adı doğrulanmadı" uyarısıyla.
+    assert S.SESSION_COOKIE_NAMES == ()
+    assert st.ok is True and st.username == "mustafa"
+    assert st.detail == (
+        "Oturum dosyası var; çerez adı doğrulanmadı (canlı doğrulama için /api/status?live=1)."
+    )
+    assert st.detail == lb.SESSION_COOKIE_UNVERIFIED_DETAIL
     # Varsayılan auth_dir ayarlardan (AUTH_DIR) gelir.
     assert lb.check_session_file().ok is True
 
@@ -73,8 +82,20 @@ def test_check_session_file_no_letterboxd_cookie_and_garbage(isolated_auth):
     assert "session_meta.json" in lb.check_session_file(isolated_auth).detail
 
 
-def test_check_session_file_never_returns_cookie_values(isolated_auth):
+def test_check_session_file_known_cookie_name_is_definitive(isolated_auth, monkeypatch):
     write_fake_session(isolated_auth)
+    monkeypatch.setattr(S, "SESSION_COOKIE_NAMES", ("letterboxd.signed.in.as",))
+    st = lb.check_session_file(isolated_auth)
+    assert st.ok is True and st.detail is None
+    # Ad listesi dolu ama eşleşen çerez yok → ok değil.
+    monkeypatch.setattr(S, "SESSION_COOKIE_NAMES", ("baska.cerez",))
+    st = lb.check_session_file(isolated_auth)
+    assert st.ok is False and "oturum çerezi yok" in st.detail
+
+
+def test_check_session_file_never_returns_cookie_values(isolated_auth, monkeypatch):
+    write_fake_session(isolated_auth)
+    monkeypatch.setattr(S, "SESSION_COOKIE_NAMES", ("letterboxd.signed.in.as",))
     st = lb.check_session_file(isolated_auth)
     assert "y" not in (st.detail or "") and st.as_dict() == {"ok": True, "username": "tester", "detail": None}
 
@@ -134,3 +155,103 @@ def test_client_construction_does_not_launch(isolated_auth):
     c = lb.LetterboxdClient(auth_dir=isolated_auth, headless=True)
     assert c.paths["profile"] == isolated_auth / "chromium-profile"
     assert not (isolated_auth / "chromium-profile").exists()
+
+
+# --- Save sonrası belirsiz sonuç (Playwright başlatılmadan, sahte sayfa ile) ---------------
+
+
+class _FakeLocator:
+    def __init__(self, page):
+        self.page = page
+
+    @property
+    def first(self):
+        return self
+
+    async def click(self):
+        self.page.clicked = True
+
+    async def wait_for(self, **kwargs):
+        from playwright.async_api import TimeoutError as PWTimeout
+
+        raise PWTimeout("başarı mesajı yok")
+
+
+class _FakeResponse:
+    def __init__(self, status, body):
+        self.status = status
+        self._body = body
+
+    async def json(self):
+        return self._body
+
+
+class _FakeRespInfo:
+    def __init__(self, response):
+        self._response = response
+
+    @property
+    def value(self):
+        async def _value():
+            if self._response is None:
+                from playwright.async_api import TimeoutError as PWTimeout
+
+                raise PWTimeout("yanıt yok")
+            return self._response
+
+        return _value()
+
+
+class _FakeExpect:
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return _FakeRespInfo(self._response)
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _FakeSavePage:
+    def __init__(self, response=None):
+        self.clicked = False
+        self._response = response
+
+    def locator(self, selector):
+        return _FakeLocator(self)
+
+    def get_by_text(self, text):
+        return _FakeLocator(self)
+
+    def expect_response(self, predicate, timeout):
+        return _FakeExpect(self._response)
+
+    async def wait_for_selector(self, *args, **kwargs):
+        from playwright.async_api import TimeoutError as PWTimeout
+
+        raise PWTimeout("modal kapanmadı")
+
+
+async def test_save_without_response_or_success_raises_save_unverified(isolated_auth):
+    import pytest
+
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, headless=True)
+    page = _FakeSavePage(response=None)
+    with pytest.raises(lb.SaveUnverified) as info:
+        await client._save_and_verify(page, film_slug="film", film_lid="abc")
+    assert page.clicked is True
+    assert str(info.value) == (
+        "Kayıt gönderildi ama sonuç doğrulanamadı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene."
+    )
+
+
+async def test_save_rejected_with_4xx_is_plain_letterboxd_error(isolated_auth):
+    import pytest
+
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, headless=True)
+    page = _FakeSavePage(response=_FakeResponse(400, {"message": "Geçersiz form"}))
+    with pytest.raises(lb.LetterboxdError) as info:
+        await client._save_and_verify(page, film_slug="film", film_lid="abc")
+    assert not isinstance(info.value, lb.SaveUnverified)
+    assert "HTTP 400" in str(info.value)

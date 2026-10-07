@@ -25,7 +25,7 @@ from .export import build_csv
 from .letterboxd import SessionStatus, check_session_file, check_session_live
 from .models import Entry, LogRequest, MovieDetail, SearchResult, StatusResponse
 from .tmdb import TMDBAuthError, TMDBClient, TMDBError, TMDBNotConfigured, TMDBNotFound
-from .worker import LogWorker
+from .worker import EntryAlreadyDone, LogWorker
 
 STATIC_DIR = REPO_ROOT / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
@@ -229,20 +229,14 @@ async def create_log(request: Request, req: LogRequest) -> Entry:
 
 @app.post("/api/log/{entry_id}/retry", response_model=Entry, status_code=status.HTTP_202_ACCEPTED)
 async def retry_log(request: Request, entry_id: int) -> Entry:
-    entry = await run_in_threadpool(db.get_entry, entry_id)
+    # Kontrol + DB güncelleme + kuyruğa alma işçinin _state_lock'u altında atomik (çift kayıt önlemi).
+    try:
+        entry = await _worker(request).retry(entry_id)
+    except EntryAlreadyDone:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Bu kayıt zaten eklenmiş.") from None
     if entry is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Kayıt bulunamadı.")
-    if entry.status == "done":
-        raise HTTPException(status.HTTP_409_CONFLICT, "Bu kayıt zaten eklenmiş.")
-    worker = _worker(request)
-    if worker.is_tracked(entry_id) and entry.status == "pending":
-        # Zaten kuyrukta / işleniyor: tekrar ekleme (çift kayıt önlemi).
-        return entry
-    updated = await run_in_threadpool(db.update_entry_status, entry_id, "pending", None)
-    if updated is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Kayıt bulunamadı.")
-    worker.enqueue(entry_id)
-    return updated
+    return entry
 
 
 @app.get("/api/log/{entry_id}", response_model=Entry)
