@@ -108,10 +108,24 @@ SPECIFY_DATE = "#frm-specify-date"
 DATE_HIDDEN = "#frm-viewing-date-string"
 # Görünen tarih etiketi, ör. "8 Oct 2026". [doğrulandı]
 DATE_LABEL = "#diary-entry-form-modal .js-specify-date-cta .label"
-# TODO(bulunamadı): gizli alana yazmanın görünen etiketi / kaydedilen tarihi güncelleyip
-#   güncellemediği doğrulanmadı. Uyuşmazlıkta otomasyon durur; datepicker stratejisi YAZILMADI.
 # Etiketin "Today"/"Yesterday" gösterip göstermediği bilinmiyor; ikisi de kabul edilir. [varsayım]
 DATE_LABEL_RELATIVE = {"today": 0, "yesterday": 1}
+
+# Datepicker (Kelvin Luck jQuery "datePicker"). Letterboxd datepicker'ı varsayılan seçimi UTC "bugün"e
+# göre yapar; yerel saat UTC'den ileriyse (ör. Istanbul +03) gece yarısından sonra bir gün geride
+# açılabilir. Bu yüzden gizli alana yazmak yerine takvimden hedef günü TIKLARIZ: etiket + gizli alan +
+# widget birlikte güncellenir ve doğrulama tutarlı geçer. [doğrulandı — canlı modal]
+DATEPICKER_TRIGGER = '#diary-entry-form-modal [data-js-trigger="datepicker"]'
+DATEPICKER_VISIBLE = ".datepicker:visible"
+DATEPICKER_MONTH = ".datepicker:visible .datepickerMonth span"
+DATEPICKER_PREV = ".datepicker:visible .datepickerGoPrev a"
+DATEPICKER_NEXT = ".datepicker:visible .datepickerGoNext a"
+# Başlıktaki ay adları ("October, 2026"). [doğrulandı]
+DATEPICKER_MONTH_NAMES = (
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+)
+DATEPICKER_MAX_NAV = 48  # hedef ay/yıla gidene kadar en fazla ileri/geri tıklama (±4 yıl)
 
 # Rewatch kutusu (tarih değişince JS kendisi değiştirebilir → tarihten SONRA ayarla). [doğrulandı]
 REWATCH = "#frm-rewatch"
@@ -158,6 +172,25 @@ JS_SET_VALUE_WITH_EVENTS = """([sel, value]) => {
   el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true}));
   return true;
+}"""
+
+# Açık datepicker'da hedef günü (ay içindeki, devre dışı olmayan hücre) tıkla. Arg: day (int)
+# Dönüş: true → tıklandı. Ay dışı (datepickerNotInMonth) ve devre dışı hücreler atlanır; böylece
+# "8" günü komşu aydan gelen "8" ile karışmaz.
+JS_PICK_DAY = """(day) => {
+  const dp = Array.from(document.querySelectorAll('.datepicker')).find(e => e.offsetParent !== null);
+  if (!dp) return false;
+  const cells = Array.from(dp.querySelectorAll('tbody.datepickerDays td'));
+  for (const td of cells) {
+    const cls = td.className || '';
+    if (cls.indexOf('NotInMonth') !== -1 || cls.indexOf('Disabled') !== -1) continue;
+    const span = td.querySelector('a span');
+    if (span && span.textContent.trim() === String(day)) {
+      const a = td.querySelector('a');
+      if (a) { a.click(); return true; }
+    }
+  }
+  return false;
 }"""
 
 # Checkbox'ı JS ile ayarla (Playwright tıklaması başarısızsa yedek). Arg: [selector, checked]

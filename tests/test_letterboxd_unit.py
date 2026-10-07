@@ -132,6 +132,23 @@ def test_date_label_matches():
     assert lb.date_label_matches("Yesterday", date(2026, 10, 7), today=d)
 
 
+def test_parse_picker_header():
+    assert lb.parse_picker_header("October, 2026") == (2026, 10)
+    assert lb.parse_picker_header("  january 2024 ") == (2024, 1)
+    assert lb.parse_picker_header("December, 1999") == (1999, 12)
+    assert lb.parse_picker_header("") is None
+    assert lb.parse_picker_header("Ekim, 2026") is None  # ay adı İngilizce değil
+    assert lb.parse_picker_header("Octember, 2026") is None
+
+
+def test_datepicker_selectors_and_js_exist():
+    for name in ("DATEPICKER_TRIGGER", "DATEPICKER_VISIBLE", "DATEPICKER_MONTH",
+                 "DATEPICKER_PREV", "DATEPICKER_NEXT", "JS_PICK_DAY"):
+        assert isinstance(getattr(S, name), str) and getattr(S, name)
+    assert len(S.DATEPICKER_MONTH_NAMES) == 12
+    assert S.DATEPICKER_MONTH_NAMES[9] == "october"
+
+
 def test_rating_helpers():
     assert lb.rating_to_n10(None) == 0
     assert lb.rating_to_n10(0.5) == 1

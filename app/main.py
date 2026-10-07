@@ -57,7 +57,15 @@ def build_worker(current: Settings) -> LogWorker:
     client = LetterboxdClient(
         auth_dir=current.auth_dir, headless=current.headless, cdp_url=current.cdp_url
     )
-    return LogWorker(client=client, session_checker=lambda: check_session_file(current.auth_dir))
+    if current.cdp_enabled:
+        # CDP modunda doğruluk kaynağı CANLI Brave'dir; eski dosya tabanlı çerez kontrolü (storage_state)
+        # yanıltıcı olur (dosya eskimiş olsa bile gerçek tarayıcı girişli olabilir). Asıl oturum kontrolünü
+        # add_diary_entry film sayfasında JS_PERSON.loggedIn ile yapar; tarayıcı kapalıysa BrowserNotRunning.
+        username = current.letterboxd_username or None
+        session_checker = lambda: SessionStatus(True, username, None)  # noqa: E731
+    else:
+        session_checker = lambda: check_session_file(current.auth_dir)  # noqa: E731
+    return LogWorker(client=client, session_checker=session_checker)
 
 
 @asynccontextmanager

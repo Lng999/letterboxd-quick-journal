@@ -262,6 +262,18 @@ def date_label_matches(label: str, target: date, *, today: date | None = None) -
     return year is None or int(year) == target.year
 
 
+def parse_picker_header(text: str) -> tuple[int, int] | None:
+    """Datepicker başlığını ("October, 2026") (yıl, ay) olarak çözer; çözülemezse None."""
+    t = (text or "").strip().lower()
+    m = re.search(r"([a-z]+)\D+(\d{4})", t)
+    if not m:
+        return None
+    month_name, year = m.group(1), int(m.group(2))
+    if month_name not in S.DATEPICKER_MONTH_NAMES:
+        return None
+    return year, S.DATEPICKER_MONTH_NAMES.index(month_name) + 1
+
+
 def rating_to_n10(rating: float | None) -> int:
     return 0 if rating is None else int(round(rating * 2))
 
@@ -473,6 +485,52 @@ class LetterboxdClient:
         if await loc.is_checked() != value:
             raise LetterboxdError(f"Form alanı ayarlanamadı: {name}.")
 
+    async def _set_date_via_picker(self, page: Any, target: date) -> bool:
+        """Takvimi açıp hedef günü tıklar (etiket + gizli alan + widget birlikte güncellenir).
+
+        Datepicker yoksa/açılmazsa False döner → çağıran gizli-alan yazma yedeğine düşer.
+        Letterboxd datepicker'ının UTC "bugün"e göre bir gün geride açılması bu yolla aşılır.
+        """
+        from playwright.async_api import Error as PlaywrightError
+
+        trigger = page.locator(S.DATEPICKER_TRIGGER).first
+        try:
+            if await trigger.count() == 0:
+                return False
+            await trigger.click(timeout=3000)
+            await page.wait_for_selector(S.DATEPICKER_VISIBLE, state="visible", timeout=MODAL_TIMEOUT_MS)
+        except PlaywrightError:
+            return False
+
+        # Hedef ay/yıla git (ileri/geri oklarla).
+        for _ in range(S.DATEPICKER_MAX_NAV):
+            header = ""
+            if await page.locator(S.DATEPICKER_MONTH).count():
+                header = (await page.locator(S.DATEPICKER_MONTH).first.inner_text()).strip()
+            ym = parse_picker_header(header)
+            if ym is None:
+                break
+            if ym == (target.year, target.month):
+                break
+            go_next = ym < (target.year, target.month)
+            nav = page.locator(S.DATEPICKER_NEXT if go_next else S.DATEPICKER_PREV).first
+            if await nav.count() == 0:
+                break
+            try:
+                await nav.click(timeout=3000)
+            except PlaywrightError:
+                break
+            await page.wait_for_timeout(120)
+
+        clicked = False
+        try:
+            clicked = bool(await page.evaluate(S.JS_PICK_DAY, target.day))
+        except Exception:
+            clicked = False
+        if clicked:
+            await page.wait_for_timeout(150)
+        return clicked
+
     async def _read_rating(self, page: Any) -> dict:
         return await page.evaluate(S.JS_RATING_READ, [S.RATEIT, S.RATING_BACKING])
 
@@ -613,8 +671,12 @@ class LetterboxdClient:
         step_ref[0] = "form doldurma"
         await self._set_checkbox(page, S.SPECIFY_DATE, True, name="Günlüğe ekle (tarih)")
         iso = entry.watched_date.isoformat()
-        if not await page.evaluate(S.JS_SET_VALUE_WITH_EVENTS, [S.DATE_HIDDEN, iso]):
-            raise LetterboxdError("Form alanı bulunamadı: izleme tarihi.")
+        # Önce takvimden tıkla (etiket + gizli alan + widget tutarlı olur). Datepicker yoksa gizli alana yaz.
+        picked = await self._set_date_via_picker(page, entry.watched_date)
+        if not picked:
+            log.info("Datepicker kullanılamadı; gizli tarih alanına doğrudan yazılıyor")
+            if not await page.evaluate(S.JS_SET_VALUE_WITH_EVENTS, [S.DATE_HIDDEN, iso]):
+                raise LetterboxdError("Form alanı bulunamadı: izleme tarihi.")
         label_text = ""
         if await page.locator(S.DATE_LABEL).count():
             label_text = (await page.locator(S.DATE_LABEL).first.inner_text()).strip()
