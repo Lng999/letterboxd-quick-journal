@@ -53,8 +53,10 @@ cp .env.example .env
 |---|---|
 | `TMDB_API_KEY` | **Zorunlu.** TMDB v3 API anahtarı. |
 | `LETTERBOXD_USERNAME` | Letterboxd kullanıcı adın (`/api/status` rozetinde). Şifre hiçbir yerde istenmez. |
-| `HEADLESS` | Faz 2 tarayıcısı görünmez mi çalışsın (`true`/`false`). Hata ayıklarken `false`. |
-| `AUTH_DIR` | (İsteğe bağlı) tarayıcı profili + oturum dosyaları klasörü, varsayılan `auth`. |
+| `LETTERBOXD_CDP_URL` | Gerçek Brave'e CDP bağlantı adresi (varsayılan `http://localhost:9222`). Boş → eski launch yolu (fallback). |
+| `BRAVE_PATH` | Brave çalıştırılabilir yolu; `scripts/start_browser.py` bunu açar. |
+| `HEADLESS` | Faz 2 **fallback** tarayıcısı görünmez mi çalışsın (`true`/`false`). CDP modunda etkisizdir. |
+| `AUTH_DIR` | (İsteğe bağlı) tarayıcı profili + oturum dosyaları klasörü, varsayılan `auth` (CDP profili: `auth/brave-cdp`). |
 | `DB_PATH` | SQLite dosyası; göreli yol proje köküne göre çözülür (varsayılan `journal.db`). |
 | `PORT` | Sunucu portu (varsayılan `8000`). |
 
@@ -91,7 +93,39 @@ Tarayıcı oturumu **kalıcı bir Chromium profilinde** tutulur: `auth/chromium-
 (`login.py` ve sunucu aynı profili kullanır). Ayrıca `auth/storage_state.json` ve
 `auth/session_meta.json` (yalnızca çerez **adları**, kayıt zamanı, kullanıcı adı) yazılır, izinler `0600`.
 
-### 1) Giriş (bir kez; oturum düşünce tekrar)
+### 0) CDP modu (önerilen akış)
+
+Letterboxd, Cloudflare **"managed challenge" (Turnstile)** kullanır. Playwright'in açtığı
+Chromium bot olarak algılanıp engellenebilir (geçerli oturum olsa bile `Oturum süresi doldu`).
+Bunu aşmak için otomasyon, **senin gerçek Brave tarayıcına** CDP (Chrome DevTools Protocol) ile
+bağlanır: gerçek tarayıcı Cloudflare'i geçer, işçi onun açık oturumunu kullanır.
+
+```bash
+# 1) Brave'i uzak hata ayıklama portuyla aç (bir kez; pencereyi açık bırak)
+.venv/bin/python scripts/start_browser.py
+#    → Brave açılır. Pencerede: Cloudflare'i geç + Letterboxd'a giriş yap.
+#    Oturum auth/brave-cdp profilinde kalıcıdır; her seferinde giriş gerekmez.
+
+# 2) Sunucuyu başlat (ayrı terminal) — işçi Brave'e http://localhost:9222 üzerinden bağlanır
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Ayarlar `.env`:
+
+| Değişken | Açıklama |
+| --- | --- |
+| `LETTERBOXD_CDP_URL` | CDP adresi (varsayılan `http://localhost:9222`). **Boş bırakılırsa** eski kalıcı-profil (launch) yoluna düşülür. |
+| `BRAVE_PATH` | Brave çalıştırılabilir yolu (`start_browser.py` bunu açar). |
+
+Nasıl davranır: işçi her iş için Brave'de **yeni bir sekme** açar, işi yapıp **yalnızca o sekmeyi**
+kapatır; senin pencere/sekmelerine dokunmaz. CDP bağlantısı iş bitince koparılır ama **Brave kapanmaz**.
+`GET /api/status?live=1` CDP'ye bağlanıp giriş durumunu canlı doğrular; Brave kapalıysa
+"Tarayıcı açık değil, `python scripts/start_browser.py` çalıştır" mesajı döner.
+
+> Aşağıdaki `login.py` + kalıcı Chromium profili akışı, CDP'nin kullanılamadığı durumlar için
+> **fallback**'tir (`LETTERBOXD_CDP_URL=` boş). Cloudflare bu yolda engelleyebilir.
+
+### 1) Giriş (fallback; CDP yoksa)
 
 Sunucu çalışıyorsa **önce durdur** (profil aynı anda iki süreçte açılamaz).
 
@@ -128,10 +162,11 @@ gerçek hesaba ilk test kaydını yapma; ilk kayıt sonradan silebileceğin tek 
 
 İlk denemeleri görünür modda yap: `.env` içinde `HEADLESS=false`.
 
-**Cloudflare notu:** Letterboxd bazı sayfalarda Cloudflare doğrulaması gösterir. `cf_clearance`
-çerezi tarayıcı kimliğine (UA) ve IP'ye bağlıdır; bu yüzden kod UA'yı değiştirmez ve görünmez mod da
-aynı Chromium'u (`channel="chromium"`, yeni headless) kullanır. Yine de engellenirse
-`HEADLESS=false` ile çalıştır veya `login.py`'yi tekrar çalıştırıp doğrulamayı görünür tarayıcıda geç.
+**Cloudflare notu:** Letterboxd "managed challenge" (Turnstile) kullanır ve Playwright'in açtığı
+Chromium'u bot olarak engelleyebilir — geçerli oturumda bile `Oturum süresi doldu` alırsın.
+**Önerilen çözüm CDP modudur** (yukarıda "0) CDP modu"): gerçek Brave Cloudflare'i geçer, işçi ona
+bağlanır. CDP kapalıyken (fallback) `cf_clearance` çerezi UA + IP'ye bağlı olduğundan kod UA'yı
+değiştirmez ve görünmez mod da aynı Chromium'u kullanır; engellenirse `HEADLESS=false` ile dene.
 IP değişince (VPN, ağ değişimi) doğrulama yeniden istenebilir.
 
 ## Faz 3 — Yedek: CSV ve durum
