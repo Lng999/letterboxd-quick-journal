@@ -1505,7 +1505,10 @@
 
   function normalizeBatchItem(it) {
     let status = ['queued', 'working', 'done', 'failed'].includes(it.status) ? it.status : 'idle';
-    const entryId = Number.isFinite(Number(it.entryId)) ? Number(it.entryId) : null;
+    // entryId pozitif tam sayı olmalı. DİKKAT: Number(null)===0 ve Number('')===0 → bunları null say,
+    // yoksa gönderilmemiş (entryId yok) satır 0 alıp kilitli takılır.
+    const n = Number(it.entryId);
+    const entryId = Number.isInteger(n) && n > 0 ? n : null;
     // Sayfa yenilenince "İşleniyor" belirsizdir → "Sırada"ya çek; done/failed korunur.
     if (status === 'working') status = 'queued';
     // entryId'siz "queued"/"working" = kuyruğa hiç gönderilmemiş (örn. POST yanıtı gelmeden reload):
@@ -1981,7 +1984,8 @@
     // /api/queue yalnızca "işçi meşgul mü" bilgisi için (hangi satırın "İşleniyor" olduğunu süsler).
     try {
       const [queue, ...entries] = await Promise.all([
-        api.queue().catch(() => null),
+        // süssel istek de zaman aşımlı olmalı: takılırsa tüm turu ve batch timeout'u kilitlemesin.
+        api.queue(timeoutSignal(REQUEST_TIMEOUT_MS)).catch(() => null),
         ...active.map((it) =>
           api.getLog(it.entryId, timeoutSignal(REQUEST_TIMEOUT_MS)).catch(() => null),
         ),
