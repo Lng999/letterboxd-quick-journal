@@ -54,6 +54,35 @@
       <p id="search-status" class="search-status" role="status" aria-live="polite"></p>
       <ul id="results" class="results" role="listbox" aria-label="Arama sonuçları" hidden></ul>
 
+      <section id="batch" class="batch" aria-labelledby="batch-title" hidden>
+        <div class="batch-head">
+          <h2 id="batch-title" class="batch-title">
+            Toplu liste <span id="batch-count" class="batch-count">0 film</span>
+          </h2>
+          <p id="batch-progress" class="batch-progress" role="status" aria-live="polite" hidden></p>
+        </div>
+
+        <div class="batch-progressbar" id="batch-progressbar" hidden aria-hidden="true">
+          <span id="batch-progressbar-fill" class="batch-progressbar-fill"></span>
+        </div>
+
+        <div class="batch-tools">
+          <label for="batch-apply-date" class="batch-tools-label">Tümüne tarih uygula</label>
+          <div class="batch-tools-row">
+            <input id="batch-apply-date" class="input batch-apply-date" type="date" aria-label="Tüm filmlere uygulanacak izleme tarihi">
+            <button id="batch-apply-date-btn" class="btn-secondary btn-small" type="button">Uygula</button>
+          </div>
+        </div>
+
+        <ul id="batch-list" class="batch-list" aria-label="Toplu listedeki filmler"></ul>
+
+        <div class="batch-actions">
+          <button id="batch-clear-done" class="btn-ghost" type="button" hidden>Eklenenleri temizle</button>
+          <button id="batch-clear" class="btn-ghost" type="button">Listeyi temizle</button>
+          <button id="batch-start" class="btn-primary" type="button">Başlat</button>
+        </div>
+      </section>
+
       <section id="history" class="history" aria-labelledby="history-title">
         <h2 id="history-title" class="history-title">Son eklenenler</h2>
         <p id="history-status" class="history-status" role="status">Yükleniyor…</p>
@@ -133,6 +162,7 @@
         <p id="form-error" class="form-error" role="alert" hidden></p>
 
         <div class="form-actions">
+          <button id="add-to-batch-button" class="btn-secondary" type="button">Listeye ekle</button>
           <button id="submit-button" class="btn-primary" type="submit">Günlüğe Ekle</button>
         </div>
       </form>

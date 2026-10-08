@@ -12,6 +12,7 @@ Ayrıntılı tanım için `PROJECT.md`, API sözleşmesi için `CONTRACT.md`.
 | 2 | Playwright ile Letterboxd'a otomatik ekleme, `scripts/login.py`, kuyruk işçisi | 🟡 Backend hazır — **canlı yazma, `inspect_form.py` doğrulamasından sonra** |
 | 3 | CSV dışa aktarma, tekrar dene, `/api/status`, yerel erişim koruması | ✅ Backend tamam (arayüz şeridi ayrı) |
 | 4 | Cilalama (karanlık tema, mobil, mükerrer kayıt uyarısı) | ⏳ Bekliyor |
+| + | Toplu (batch) ekleme: liste + `POST /api/log/batch` + `/api/queue` + canlı ilerleme | ✅ Tamam |
 
 > Seçicilerin bir kısmı giriş yapılmış sayfada henüz doğrulanmadı (`app/selectors.py` içinde
 > `[varsayım]` etiketli). İlk gerçek kayıttan önce **mutlaka** "Kuru çalıştırma" adımını uygula.
@@ -181,6 +182,28 @@ IP değişince (VPN, ağ değişimi) doğrulama yeniden istenebilir.
   oturum **dosyası** kontrolü (siteye istek atmaz). `?live=1` → işçi kilidi altında tek bir
   canlı sayfa kontrolü (15 sn önbellek).
 
+## Toplu (batch) film ekleme
+
+Birden çok filmi önce bir listeye toplayıp, her birinin detayını girip, tek **Başlat** ile hepsini
+sırayla günlüğüne yazdırabilirsin. Akış (arayüz):
+
+1. **Listeye ekle:** Bir film ara → sonucu aç. Modalda tarih/puan/beğeni/yeniden izleme/yorum gir,
+   sonra **"Günlüğe Ekle"** yerine **"Listeye ekle"**ye bas. Film, girdiğin detaylarla toplu listeye
+   düşer. Aynı film ikinci kez eklenmek istenirse uyarılırsın (eklenmez).
+2. **Toplu liste paneli:** Arama kutusunun altında görünür. Her satırda küçük poster, ad/yıl ve
+   **düzenlenebilir** alanlar (tarih, puan, beğeni, yeniden izleme, not) ile **kaldır (×)** vardır.
+   Başlıkta sayaç (ör. "5 film"). Liste tarayıcının `localStorage`'ında tutulur → sayfa yenilenince
+   kaybolmaz.
+3. **Tümüne tarih uygula:** Üstteki tarih kutusuna bir tarih seçip **Uygula**'ya basınca listedeki
+   (henüz gönderilmemiş) tüm filmlere aynı izleme tarihi yazılır.
+4. **Başlat:** Listedeki filmleri `POST /api/log/batch` ile kuyruğa gönderir. Her satırın durumu
+   **canlı** güncellenir: _Sırada → İşleniyor… → Eklendi ✓ / Hata ✗_. Üstte genel ilerleme
+   (ör. "3/5 eklendi · 1 hata") ve ilerleme çubuğu görünür. Başarısız satırlar **"Tekrar dene"** ile
+   kalır; işlem bitince özet bildirimi çıkar. **Eklenenleri temizle** ile biten satırları atabilirsin.
+
+İşler **sıralı ve nazik** işlenir (tek tarayıcı, işler arası `BATCH_DELAY_SECONDS` beklemesi); siteye
+paralel istek atılmaz.
+
 ## Test
 
 ```bash
@@ -198,11 +221,25 @@ kullanır. Letterboxd testlerinde sahte istemci kullanılır; Playwright hiç ba
 | GET | `/api/search?q=` | TMDB arama (en az 2 karakter, popülerliğe göre, en fazla 20) |
 | GET | `/api/movie/{tmdb_id}` | Film detayı (yönetmen dahil) |
 | POST | `/api/log` | Kaydı oluşturur → 201 `pending`, işçi kuyruğuna ekler |
+| POST | `/api/log/batch` | Toplu ekleme: `{entries:[…]}` (1–50) → 201 `{count, entries}`, hepsi `pending` |
 | GET | `/api/log/{id}` | Tek kayıt (`pending` / `done` / `failed` + `error`) |
 | POST | `/api/log/{id}/retry` | Tekrar dene → 202; eklenmiş kayıt 409; yoksa 404 |
+| GET | `/api/queue` | Kuyruk özeti: `{pending, working, done, failed, total}` |
 | GET | `/api/history?limit=20` | Son kayıtlar (1–100) |
 | GET | `/api/export.csv?status=` | Letterboxd içe aktarma CSV'si (bekleyen + başarısız) |
 | GET | `/api/status?live=` | TMDB + Letterboxd oturum durumu, bekleyen/başarısız sayıları |
+
+### `POST /api/log/batch` sözleşmesi
+
+- Gövde: `{"entries": [ {tmdb_id, title, year, watched_date, rating, liked, rewatch, review}, … ]}`.
+  Her öğe tekil `/api/log` ile **aynı** doğrulamadan geçer (puan 0.5 katı 0.5–5, tarih gelecekte olamaz…).
+- Liste **1–50** öğe olmalı; boş ya da fazlaysa `422`. Ekleme **atomiktir**: bir öğe bile geçersizse
+  hiçbiri yazılmaz. Başarıda tüm kayıtlar tek transaction'da `pending` yazılır, **eklenme (id artan)
+  sırasında** kuyruğa alınır ve işçi tam o sırayla tek tek işler.
+- Yanıt: `{"count": N, "entries": [Entry, …]}` (her Entry `pending`; id'ler artan). İlerleme için
+  istemci her id'yi `/api/log/{id}` ile ya da `/api/queue` özetiyle yoklar.
+- **Nazik + sıralı:** aynı anda tek tarayıcı işi; işler arasında `BATCH_DELAY_SECONDS` (varsayılan 3 →
+  ~3–4 sn, jitter'lı) bekleme. Siteye yük bindiren paralel istek **yok**.
 
 Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0.0.1:8000/docs
 

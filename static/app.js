@@ -22,6 +22,10 @@
   const RATING_MIN = 0.5;
   const RATING_MAX = 5;
   const STAR_COUNT = 5;
+  const BATCH_STORAGE_KEY = 'lb-batch-v1';
+  const BATCH_MAX_ITEMS = 50; // backend ile aynı üst sınır (BATCH_MAX_ENTRIES)
+  const BATCH_POLL_INTERVAL_MS = 1500;
+  const BATCH_POLL_TIMEOUT_MS = 30 * 60 * 1000; // uzun bir toplu işi için geniş üst sınır
   const NETWORK_ERROR_MESSAGE = 'Sunucuya ulaşılamadı';
   const REQUEST_TIMEOUT_MESSAGE = 'Sunucu zamanında yanıt vermedi';
   const STAR_PATH =
@@ -85,6 +89,18 @@
     statusLetterboxdNote: byId('status-letterboxd-note'),
     statusCounts: byId('status-counts'),
     csvLink: byId('csv-link'),
+    addToBatchButton: byId('add-to-batch-button'),
+    batch: byId('batch'),
+    batchCount: byId('batch-count'),
+    batchProgress: byId('batch-progress'),
+    batchProgressbar: byId('batch-progressbar'),
+    batchProgressbarFill: byId('batch-progressbar-fill'),
+    batchApplyDate: byId('batch-apply-date'),
+    batchApplyDateBtn: byId('batch-apply-date-btn'),
+    batchList: byId('batch-list'),
+    batchClear: byId('batch-clear'),
+    batchClearDone: byId('batch-clear-done'),
+    batchStart: byId('batch-start'),
   };
 
   // =========================================================
@@ -124,6 +140,12 @@
       controller: null,
       returnFocus: null,
       submitting: false,
+    },
+    batch: {
+      items: [], // toplu listedeki filmler
+      running: false, // "Başlat" ile işlem sürüyor mu
+      pollTimer: null,
+      pollStartedAt: 0,
     },
   };
 
@@ -256,6 +278,12 @@
       requestJson(`/api/log/${encodeURIComponent(id)}/retry`, { method: 'POST', signal }),
     history: (limit) => requestJson(`/api/history?limit=${encodeURIComponent(limit)}`),
     status: () => requestJson('/api/status'),
+    batchLog: (entries) =>
+      requestJson('/api/log/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries }),
+      }),
   };
 
   // =========================================================
@@ -956,6 +984,20 @@
     }
   }
 
+  /** "Listeye ekle": tekil gönderim yerine, modaldaki detaylarla filmi toplu listeye alır. */
+  function onAddToBatch() {
+    if (!state.modal.open || state.modal.submitting) return;
+    const payload = buildPayload();
+    const problem = validatePayload(payload);
+    if (problem) {
+      showFormError(problem);
+      els.dateInput.focus();
+      return;
+    }
+    hideFormError();
+    if (addToBatch(payload, currentMovie())) closeModal();
+  }
+
   // =========================================================
   // Bildirimler (toast yığını)
   // =========================================================
@@ -1427,6 +1469,552 @@
   }
 
   // =========================================================
+  // Toplu liste (batch)
+  // =========================================================
+
+  const BATCH_STATUS_LABEL = {
+    idle: '',
+    queued: 'Sırada',
+    working: 'İşleniyor…',
+    done: 'Eklendi ✓',
+    failed: 'Hata ✗',
+  };
+
+  /** localStorage'tan listeyi yükler (bozuk/erişilemez → boş). try/catch zorunlu. */
+  function loadBatch() {
+    let raw = null;
+    try {
+      raw = window.localStorage.getItem(BATCH_STORAGE_KEY);
+    } catch (_err) {
+      return;
+    }
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed && parsed.items) ? parsed.items : [];
+      state.batch.items = items
+        .filter((it) => it && Number.isFinite(Number(it.tmdb_id)))
+        .slice(0, BATCH_MAX_ITEMS)
+        .map(normalizeBatchItem);
+    } catch (_err) {
+      state.batch.items = [];
+    }
+  }
+
+  function normalizeBatchItem(it) {
+    const status = ['queued', 'working', 'done', 'failed'].includes(it.status) ? it.status : 'idle';
+    return {
+      key: it.key || genBatchKey(),
+      tmdb_id: Number(it.tmdb_id),
+      title: it.title || 'Adsız film',
+      year: it.year != null ? Number(it.year) : null,
+      poster_url: it.poster_url || null,
+      poster_path: it.poster_path || null,
+      watched_date: /^\d{4}-\d{2}-\d{2}$/.test(it.watched_date) ? it.watched_date : todayLocalIso(),
+      rating: typeof it.rating === 'number' ? it.rating : null,
+      liked: Boolean(it.liked),
+      rewatch: Boolean(it.rewatch),
+      review: typeof it.review === 'string' ? it.review : '',
+      // Sayfa yenilenince "İşleniyor" belirsizdir → "Sırada"ya çek; done/failed korunur.
+      status: status === 'working' ? 'queued' : status,
+      entryId: Number.isFinite(Number(it.entryId)) ? Number(it.entryId) : null,
+      error: it.error || null,
+    };
+  }
+
+  function saveBatch() {
+    try {
+      window.localStorage.setItem(BATCH_STORAGE_KEY, JSON.stringify(state.batch.items));
+    } catch (_err) {
+      /* kota dolu / özel pencere — yok say, uygulama çalışmaya devam eder */
+    }
+  }
+
+  function genBatchKey() {
+    return `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function findBatchItem(key) {
+    return state.batch.items.find((it) => it.key === key) || null;
+  }
+
+  /** Modal detaylarıyla bir filmi listeye ekler. Aynı tmdb_id zaten varsa uyarır, eklemez. */
+  function addToBatch(payload, movie) {
+    const items = state.batch.items;
+    if (items.some((it) => Number(it.tmdb_id) === Number(payload.tmdb_id))) {
+      showToast('Bu film zaten listede.', { variant: 'warning', duration: TOAST_WARNING_MS });
+      return false;
+    }
+    if (items.length >= BATCH_MAX_ITEMS) {
+      showToast(`Toplu liste en fazla ${BATCH_MAX_ITEMS} film alır.`, {
+        variant: 'warning',
+        duration: TOAST_WARNING_MS,
+      });
+      return false;
+    }
+    items.push({
+      key: genBatchKey(),
+      tmdb_id: Number(payload.tmdb_id),
+      title: payload.title || (movie && movie.title) || 'Adsız film',
+      year: payload.year != null ? payload.year : null,
+      poster_url: (movie && movie.poster_url) || null,
+      poster_path: payload.poster_path || null,
+      watched_date: payload.watched_date,
+      rating: payload.rating,
+      liked: payload.liked,
+      rewatch: payload.rewatch,
+      review: payload.review || '',
+      status: 'idle',
+      entryId: null,
+      error: null,
+    });
+    saveBatch();
+    renderBatch();
+    showToast(`Listeye eklendi: ${payload.title}`, {
+      variant: 'success',
+      duration: TOAST_SUCCESS_MS,
+      detail: `${items.length} film seçildi`,
+    });
+    return true;
+  }
+
+  function removeBatchItem(key) {
+    const item = findBatchItem(key);
+    if (!item) return;
+    if (item.status === 'queued' || item.status === 'working') return; // işlenirken kaldırma
+    state.batch.items = state.batch.items.filter((it) => it.key !== key);
+    saveBatch();
+    renderBatch();
+  }
+
+  /** Inline input'tan gelen alan güncellemesi (re-render YOK → odak/kaydırma korunur). */
+  function patchBatchItem(key, patch) {
+    const item = findBatchItem(key);
+    if (!item) return;
+    Object.assign(item, patch);
+    saveBatch();
+  }
+
+  function applyDateToAll() {
+    const date = els.batchApplyDate.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      showToast('Önce geçerli bir tarih seç.', { variant: 'warning', duration: TOAST_WARNING_MS });
+      return;
+    }
+    if (date > todayLocalIso()) {
+      showToast('İzleme tarihi gelecekte olamaz.', { variant: 'warning', duration: TOAST_WARNING_MS });
+      return;
+    }
+    let changed = 0;
+    state.batch.items.forEach((it) => {
+      if (it.status === 'idle' && it.watched_date !== date) {
+        it.watched_date = date;
+        changed += 1;
+      }
+    });
+    if (changed) {
+      saveBatch();
+      renderBatch();
+      showToast(`${changed} filme tarih uygulandı.`, { variant: 'success', duration: TOAST_SUCCESS_MS });
+    }
+  }
+
+  function clearBatchAll() {
+    if (state.batch.running) return;
+    stopBatchPoll();
+    state.batch.items = [];
+    state.batch.running = false;
+    saveBatch();
+    renderBatch();
+  }
+
+  function clearBatchDone() {
+    state.batch.items = state.batch.items.filter((it) => it.status !== 'done');
+    saveBatch();
+    renderBatch();
+  }
+
+  function batchRunStats() {
+    let done = 0;
+    let failed = 0;
+    let active = 0;
+    let total = 0;
+    state.batch.items.forEach((it) => {
+      if (it.status === 'idle') return;
+      total += 1;
+      if (it.status === 'done') done += 1;
+      else if (it.status === 'failed') failed += 1;
+      else active += 1; // queued | working
+    });
+    return { done, failed, active, total };
+  }
+
+  // --- render ---------------------------------------------------------------
+
+  const RATING_OPTIONS = (() => {
+    const opts = [{ value: '', label: 'Puan yok' }];
+    for (let v = RATING_MIN; v <= RATING_MAX + 1e-9; v += RATING_STEP) {
+      const value = Math.round(v * 2) / 2;
+      opts.push({ value: String(value), label: `${formatRating(value)} ★` });
+    }
+    return opts;
+  })();
+
+  function renderBatch() {
+    const items = state.batch.items;
+    els.batch.hidden = items.length === 0;
+    els.batchCount.textContent = `${items.length} film`;
+
+    const stats = batchRunStats();
+    const running = state.batch.running;
+    const showProgress = running || stats.total > 0;
+    els.batchProgress.hidden = !showProgress;
+    els.batchProgressbar.hidden = !showProgress;
+    if (showProgress) {
+      const parts = [`${stats.done}/${stats.total} eklendi`];
+      if (stats.failed) parts.push(`${stats.failed} hata`);
+      if (running && stats.active) parts.push(`${stats.active} sırada`);
+      els.batchProgress.textContent = parts.join(' · ');
+      const pct = stats.total ? Math.round(((stats.done + stats.failed) / stats.total) * 100) : 0;
+      els.batchProgressbarFill.style.width = `${pct}%`;
+    }
+
+    const idleCount = items.filter((it) => it.status === 'idle').length;
+    els.batchStart.disabled = running || idleCount === 0;
+    els.batchStart.textContent = running ? 'İşleniyor…' : 'Başlat';
+    els.batchClear.disabled = running;
+    els.batchClearDone.hidden = stats.done === 0;
+
+    const fragment = document.createDocumentFragment();
+    items.forEach((item) => fragment.appendChild(createBatchRow(item)));
+    els.batchList.replaceChildren(fragment);
+  }
+
+  function createBatchRow(item) {
+    const locked = item.status !== 'idle';
+    const li = document.createElement('li');
+    li.className = 'batch-item';
+    li.dataset.status = item.status;
+    li.dataset.key = item.key;
+
+    // poster
+    const poster = document.createElement('div');
+    poster.className = 'batch-item-poster';
+    poster.appendChild(createPoster(item.poster_url, item.title));
+
+    // body
+    const body = document.createElement('div');
+    body.className = 'batch-item-body';
+
+    const title = document.createElement('p');
+    title.className = 'batch-item-title';
+    title.textContent = item.title;
+    if (item.year != null) {
+      const year = document.createElement('span');
+      year.className = 'batch-item-year';
+      year.textContent = ` (${item.year})`;
+      title.appendChild(year);
+    }
+    body.appendChild(title);
+
+    const controls = document.createElement('div');
+    controls.className = 'batch-controls';
+
+    const date = document.createElement('input');
+    date.type = 'date';
+    date.className = 'batch-control-date';
+    date.value = item.watched_date;
+    date.max = todayLocalIso();
+    date.disabled = locked;
+    date.setAttribute('aria-label', `${item.title} izleme tarihi`);
+    date.addEventListener('change', () => {
+      if (date.value && date.value <= todayLocalIso()) patchBatchItem(item.key, { watched_date: date.value });
+      else date.value = item.watched_date;
+    });
+    controls.appendChild(date);
+
+    const rating = document.createElement('select');
+    rating.className = 'batch-control-rating';
+    rating.disabled = locked;
+    rating.setAttribute('aria-label', `${item.title} puanı`);
+    RATING_OPTIONS.forEach((opt) => {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if ((opt.value === '' && item.rating == null) || Number(opt.value) === item.rating) o.selected = true;
+      rating.appendChild(o);
+    });
+    rating.addEventListener('change', () => {
+      patchBatchItem(item.key, { rating: rating.value === '' ? null : Number(rating.value) });
+    });
+    controls.appendChild(rating);
+
+    controls.appendChild(
+      createBatchToggle(item, 'liked', '♥ Beğeni', locked),
+    );
+    controls.appendChild(
+      createBatchToggle(item, 'rewatch', '↻ Yeniden', locked),
+    );
+    body.appendChild(controls);
+
+    const review = document.createElement('input');
+    review.type = 'text';
+    review.className = 'batch-control-review';
+    review.value = item.review;
+    review.maxLength = 10000;
+    review.placeholder = 'Not (isteğe bağlı)';
+    review.disabled = locked;
+    review.setAttribute('aria-label', `${item.title} notu`);
+    review.addEventListener('input', () => patchBatchItem(item.key, { review: review.value }));
+    body.appendChild(review);
+
+    // aside: durum + kaldır / tekrar dene
+    const aside = document.createElement('div');
+    aside.className = 'batch-item-aside';
+
+    if (item.status !== 'idle') {
+      const status = document.createElement('span');
+      status.className = 'batch-item-status';
+      status.textContent = BATCH_STATUS_LABEL[item.status] || '';
+      aside.appendChild(status);
+    }
+
+    if (item.status === 'failed') {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'batch-item-retry';
+      retry.textContent = 'Tekrar dene';
+      retry.setAttribute('aria-label', `${item.title} için tekrar dene`);
+      retry.addEventListener('click', () => retryBatchItem(item.key));
+      aside.appendChild(retry);
+    }
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'batch-item-remove';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `${item.title} filmini listeden çıkar`);
+    remove.disabled = item.status === 'queued' || item.status === 'working';
+    remove.addEventListener('click', () => removeBatchItem(item.key));
+    aside.appendChild(remove);
+
+    li.append(poster, body, aside);
+
+    if (item.status === 'failed' && item.error) {
+      const err = document.createElement('p');
+      err.className = 'batch-item-error';
+      err.textContent = item.error;
+      li.appendChild(err);
+    }
+    return li;
+  }
+
+  function createBatchToggle(item, field, label, locked) {
+    const wrap = document.createElement('label');
+    wrap.className = 'batch-toggle';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = Boolean(item[field]);
+    input.disabled = locked;
+    input.addEventListener('change', () => patchBatchItem(item.key, { [field]: input.checked }));
+    const span = document.createElement('span');
+    span.textContent = label;
+    wrap.append(input, span);
+    return wrap;
+  }
+
+  // --- çalıştırma + yoklama -------------------------------------------------
+
+  /** Listedeki 'idle' filmleri kuyruğa gönderir; her birinin durumunu canlı yoklar. */
+  async function startBatchRun() {
+    if (state.batch.running) return;
+    const participants = state.batch.items.filter((it) => it.status === 'idle');
+    if (!participants.length) {
+      showToast('Eklenecek yeni film yok.', { variant: 'warning', duration: TOAST_WARNING_MS });
+      return;
+    }
+    // istemci tarafı doğrulama (sunucu zaten doğrular; burada erken, net hata)
+    const today = todayLocalIso();
+    for (const it of participants) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(it.watched_date) || it.watched_date > today) {
+        showToast(`Geçersiz tarih: ${it.title}`, { variant: 'error', duration: TOAST_WARNING_MS });
+        return;
+      }
+    }
+
+    const entries = participants.map((it) => ({
+      tmdb_id: it.tmdb_id,
+      title: it.title,
+      year: it.year,
+      poster_path: it.poster_path,
+      watched_date: it.watched_date,
+      rating: it.rating,
+      liked: it.liked,
+      rewatch: it.rewatch,
+      review: it.review || '',
+    }));
+
+    state.batch.running = true;
+    renderBatch();
+
+    let result;
+    try {
+      result = await api.batchLog(entries);
+    } catch (err) {
+      state.batch.running = false;
+      renderBatch();
+      showToast(err.message || NETWORK_ERROR_MESSAGE, { variant: 'error', duration: 0 });
+      return;
+    }
+
+    const created = (result && Array.isArray(result.entries) ? result.entries : []);
+    // Yanıt, gönderim (id artan) sırasındadır → participant[i] ↔ created[i].
+    participants.forEach((it, i) => {
+      const entry = created[i];
+      if (entry && entry.id != null) {
+        it.entryId = entry.id;
+        it.status = 'queued';
+        it.error = null;
+      }
+    });
+    saveBatch();
+    renderBatch();
+    onEntriesChanged();
+    startBatchPoll();
+  }
+
+  function stopBatchPoll() {
+    clearTimeout(state.batch.pollTimer);
+    state.batch.pollTimer = null;
+  }
+
+  function startBatchPoll() {
+    stopBatchPoll();
+    state.batch.pollStartedAt = Date.now();
+    runBatchPoll();
+  }
+
+  function scheduleBatchPoll() {
+    stopBatchPoll();
+    state.batch.pollTimer = setTimeout(runBatchPoll, BATCH_POLL_INTERVAL_MS);
+  }
+
+  async function runBatchPoll() {
+    const active = state.batch.items.filter(
+      (it) => it.entryId != null && (it.status === 'queued' || it.status === 'working'),
+    );
+    if (!active.length) {
+      finishBatchRun();
+      return;
+    }
+    if (Date.now() - state.batch.pollStartedAt > BATCH_POLL_TIMEOUT_MS) {
+      state.batch.running = false;
+      renderBatch();
+      showToast('Toplu durum alınamadı; geçmiş şeridine bak.', {
+        variant: 'warning',
+        duration: TOAST_WARNING_MS,
+      });
+      stopBatchPoll();
+      return;
+    }
+    try {
+      const data = await api.history(100);
+      const byId = new Map((Array.isArray(data) ? data : []).map((e) => [e.id, e]));
+      applyBatchStatuses(byId);
+    } catch (_err) {
+      // geçici hata — sonraki turda yeniden dene
+    }
+    renderBatch();
+
+    const stillActive = state.batch.items.some(
+      (it) => it.entryId != null && (it.status === 'queued' || it.status === 'working'),
+    );
+    if (stillActive) scheduleBatchPoll();
+    else finishBatchRun();
+  }
+
+  /** history yanıtından durumları uygular; en öndeki (en küçük entryId) bekleyeni "işleniyor" işaretler. */
+  function applyBatchStatuses(byId) {
+    const active = state.batch.items
+      .filter((it) => it.entryId != null && (it.status === 'queued' || it.status === 'working'))
+      .sort((a, b) => a.entryId - b.entryId);
+    let frontMarked = false;
+    active.forEach((it) => {
+      const entry = byId.get(it.entryId);
+      if (!entry) return;
+      if (entry.status === 'done') {
+        it.status = 'done';
+        it.error = null;
+      } else if (entry.status === 'failed') {
+        it.status = 'failed';
+        it.error = entry.error || "Letterboxd'a eklenemedi.";
+      } else if (!frontMarked) {
+        it.status = 'working';
+        frontMarked = true;
+      } else {
+        it.status = 'queued';
+      }
+    });
+    saveBatch();
+  }
+
+  function finishBatchRun() {
+    stopBatchPoll();
+    state.batch.running = false;
+    const stats = batchRunStats();
+    renderBatch();
+    onEntriesChanged();
+    if (stats.total > 0) {
+      const ok = stats.failed === 0;
+      showToast(
+        ok ? `Toplu ekleme tamamlandı: ${stats.done} film eklendi.` : `Toplu ekleme bitti: ${stats.done} eklendi, ${stats.failed} hata.`,
+        {
+          variant: ok ? 'success' : 'warning',
+          duration: ok ? TOAST_SUCCESS_MS : TOAST_WARNING_MS,
+        },
+      );
+    }
+  }
+
+  /** Başarısız bir satırı tek tek yeniden kuyruğa sokar (/api/log/{id}/retry). */
+  async function retryBatchItem(key) {
+    const item = findBatchItem(key);
+    if (!item || item.entryId == null || item.status === 'queued' || item.status === 'working') return;
+    item.status = 'queued';
+    item.error = null;
+    state.batch.running = true;
+    renderBatch();
+    try {
+      const entry = await api.retryLog(item.entryId, timeoutSignal(REQUEST_TIMEOUT_MS));
+      if (entry && entry.id != null) item.entryId = entry.id;
+      if (entry && entry.status) item.status = entry.status === 'pending' ? 'queued' : entry.status;
+    } catch (err) {
+      if (err.status === 409) {
+        item.status = 'done';
+        item.error = null;
+      } else {
+        item.status = 'failed';
+        item.error = err.message || NETWORK_ERROR_MESSAGE;
+      }
+    }
+    saveBatch();
+    renderBatch();
+    startBatchPoll();
+  }
+
+  /** Sayfa yüklenince yarım kalmış bir toplu iş varsa yoklamayı sürdür. */
+  function resumeBatchIfNeeded() {
+    const active = state.batch.items.some(
+      (it) => it.entryId != null && (it.status === 'queued' || it.status === 'working'),
+    );
+    if (active) {
+      state.batch.running = true;
+      renderBatch();
+      startBatchPoll();
+    }
+  }
+
+  // =========================================================
   // Durum çubuğu
   // =========================================================
 
@@ -1532,6 +2120,12 @@
     els.form.addEventListener('submit', onFormSubmit);
     els.review.addEventListener('keydown', onReviewKeydown);
     els.likeButton.addEventListener('click', () => setLiked(!isLiked()));
+    els.addToBatchButton.addEventListener('click', onAddToBatch);
+
+    els.batchApplyDateBtn.addEventListener('click', applyDateToAll);
+    els.batchStart.addEventListener('click', startBatchRun);
+    els.batchClear.addEventListener('click', clearBatchAll);
+    els.batchClearDone.addEventListener('click', clearBatchDone);
 
     els.rating.addEventListener('pointermove', onRatingPointerMove);
     els.rating.addEventListener('pointerleave', onRatingPointerLeave);
@@ -1543,6 +2137,12 @@
 
     document.addEventListener('keydown', onDocumentKeydown);
     document.addEventListener('visibilitychange', onVisibilityChange);
+
+    els.batchApplyDate.value = todayLocalIso();
+    els.batchApplyDate.max = todayLocalIso();
+    loadBatch();
+    renderBatch();
+    resumeBatchIfNeeded();
 
     refreshHistory();
     refreshStatus();
