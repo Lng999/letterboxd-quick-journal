@@ -15,6 +15,9 @@ ENTRY_STATUSES: tuple[str, ...] = ("pending", "done", "failed")
 
 REVIEW_MAX_LENGTH = 10000
 
+# Tek seferde kuyruğa alınabilecek en fazla film (siteye nazik davranmak + kazara dev istek koruması).
+BATCH_MAX_ENTRIES = 50
+
 
 def poster_url(poster_path: str | None, size: str) -> str | None:
     """TMDB poster yolundan tam URL üretir; yol yoksa None."""
@@ -129,6 +132,34 @@ class Entry(BaseModel):
     @property
     def letterboxd_url(self) -> str:
         return letterboxd_url(self.tmdb_id)
+
+
+class BatchLogRequest(BaseModel):
+    """POST /api/log/batch gövdesi: tek seferde birden çok film.
+
+    Her öğe tekil kayıtla aynı doğrulamadan (LogRequest) geçer; liste 1..BATCH_MAX_ENTRIES boyutunda olmalı.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    entries: list[LogRequest] = Field(min_length=1, max_length=BATCH_MAX_ENTRIES)
+
+
+class BatchLogResponse(BaseModel):
+    """POST /api/log/batch yanıtı: oluşturulan kayıtlar (hepsi `pending`), eklenme sırasında."""
+
+    count: int
+    entries: list[Entry]
+
+
+class QueueSummary(BaseModel):
+    """GET /api/queue yanıtı: kuyruk özeti (ilerleme yoklaması için hafif uç)."""
+
+    pending: int = 0
+    working: int = 0
+    done: int = 0
+    failed: int = 0
+    total: int = 0
 
 
 class StatusResponse(BaseModel):

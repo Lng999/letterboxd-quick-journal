@@ -135,6 +135,10 @@ class LogWorker:
     def is_tracked(self, entry_id: int) -> bool:
         return entry_id in self._tracked
 
+    def is_busy(self) -> bool:
+        """Şu anda bir işi (tarayıcı yazımı) aktif işliyor mu? (/api/queue 'working' için.)"""
+        return not self._idle.is_set()
+
     def enqueue(self, entry_id: int) -> bool:
         """Kaydı kuyruğa ekler. Zaten kuyrukta/işlenmekteyse tekrar eklemez (çift kayıt önlemi).
 

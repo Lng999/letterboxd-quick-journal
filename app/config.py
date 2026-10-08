@@ -33,6 +33,14 @@ def _parse_int(value: str | None, default: int) -> int:
         return default
 
 
+def _parse_float(value: str | None, default: float, *, minimum: float = 0.0) -> float:
+    try:
+        parsed = float(value) if value and value.strip() else default
+    except ValueError:
+        return default
+    return parsed if parsed >= minimum else minimum
+
+
 def _env_or_default(name: str, default: str) -> str:
     """Env değişkeni tanımlı değilse `default`; tanımlıysa (boş olsa bile) kırpılmış değeri döndürür."""
     value = os.getenv(name)
@@ -65,6 +73,15 @@ class Settings:
     # repr=False: ileride tokenlı uzak CDP URL'si kullanılır ve Settings loglanırsa token sızmasın.
     cdp_url: str = field(default=DEFAULT_CDP_URL, repr=False)
     brave_path: str = DEFAULT_BRAVE_PATH
+    # Kuyruktaki işler (özellikle toplu ekleme) arasında taban bekleme (sn). Siteye nazik davranmak için;
+    # işçi bu değerle `value`..`value+1` sn arası rastgele bekler (jitter). Paralel istek YOK, tek tarayıcı.
+    batch_delay_seconds: float = 3.0
+
+    @property
+    def batch_delay_range(self) -> tuple[float, float]:
+        """İşler arası bekleme aralığı (taban, taban+1 sn jitter)."""
+        base = max(0.0, self.batch_delay_seconds)
+        return (base, base + 1.0)
 
     @property
     def tmdb_configured(self) -> bool:
@@ -88,4 +105,5 @@ def get_settings() -> Settings:
         # (LETTERBOXD_CDP_URL=) CDP kapatılır ve eski launch yoluna düşülür.
         cdp_url=_env_or_default("LETTERBOXD_CDP_URL", DEFAULT_CDP_URL),
         brave_path=_env_or_default("BRAVE_PATH", DEFAULT_BRAVE_PATH),
+        batch_delay_seconds=_parse_float(os.getenv("BATCH_DELAY_SECONDS"), 3.0, minimum=0.0),
     )

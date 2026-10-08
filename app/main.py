@@ -23,7 +23,16 @@ from . import db
 from .config import REPO_ROOT, Settings, get_settings
 from .export import build_csv
 from .letterboxd import SessionStatus, check_session_file, check_session_live
-from .models import Entry, LogRequest, MovieDetail, SearchResult, StatusResponse
+from .models import (
+    BatchLogRequest,
+    BatchLogResponse,
+    Entry,
+    LogRequest,
+    MovieDetail,
+    QueueSummary,
+    SearchResult,
+    StatusResponse,
+)
 from .tmdb import TMDBAuthError, TMDBClient, TMDBError, TMDBNotConfigured, TMDBNotFound
 from .worker import EntryAlreadyDone, LogWorker
 
@@ -57,6 +66,7 @@ def build_worker(current: Settings) -> LogWorker:
     client = LetterboxdClient(
         auth_dir=current.auth_dir, headless=current.headless, cdp_url=current.cdp_url
     )
+    delay_range = current.batch_delay_range
     if current.cdp_enabled:
         # CDP modunda doğruluk kaynağı CANLI Brave'dir; eski dosya tabanlı çerez kontrolü (storage_state)
         # yanıltıcı olur (dosya eskimiş olsa bile gerçek tarayıcı girişli olabilir). Asıl oturum kontrolünü
@@ -65,7 +75,7 @@ def build_worker(current: Settings) -> LogWorker:
         session_checker = lambda: SessionStatus(True, username, None)  # noqa: E731
     else:
         session_checker = lambda: check_session_file(current.auth_dir)  # noqa: E731
-    return LogWorker(client=client, session_checker=session_checker)
+    return LogWorker(client=client, session_checker=session_checker, delay_range=delay_range)
 
 
 @asynccontextmanager
@@ -135,6 +145,7 @@ _FIELD_NAMES = {
     "review": "Yorum",
     "limit": "limit",
     "q": "Arama",
+    "entries": "Film listesi",
 }
 
 
@@ -149,6 +160,10 @@ def _turkish_error(err: dict) -> str:
         return msg.removeprefix("Value error, ")
     if etype == "missing":
         return f"{field} alanı zorunlu."
+    if etype == "too_short":
+        return f"{field} en az {ctx.get('min_length', 1)} öğe içermeli."
+    if etype == "too_long":
+        return f"{field} en fazla {ctx.get('max_length')} öğe içerebilir."
     if etype == "string_too_long":
         return f"{field} en fazla {ctx.get('max_length')} karakter olabilir."
     if etype.startswith("date_"):
@@ -235,6 +250,37 @@ async def create_log(request: Request, req: LogRequest) -> Entry:
     entry = await run_in_threadpool(db.insert_entry, req)
     _worker(request).enqueue(entry.id)
     return entry
+
+
+@app.post("/api/log/batch", response_model=BatchLogResponse, status_code=status.HTTP_201_CREATED)
+async def create_log_batch(request: Request, req: BatchLogRequest) -> BatchLogResponse:
+    """Toplu ekleme: tüm filmleri TEK transaction'da `pending` yazar, sırayla kuyruğa alır, HEMEN döner.
+
+    Worker bunları mevcut SIRALI mantıkla tek tek işler (tek tarayıcı, işler arası nazik bekleme).
+    İlerleme: istemci her id'yi /api/log/{id} ile veya /api/queue özetiyle yoklayabilir.
+    """
+    entries = await run_in_threadpool(db.insert_entries, req.entries)
+    worker = _worker(request)
+    for entry in entries:  # eklenme (id artan) sırasında kuyruğa al → worker aynı sırada işler
+        worker.enqueue(entry.id)
+    return BatchLogResponse(count=len(entries), entries=entries)
+
+
+@app.get("/api/queue", response_model=QueueSummary)
+async def queue_summary(request: Request) -> QueueSummary:
+    """Kuyruk özeti (hafif): bekleyen/işlenen/biten/başarısız sayıları. İlerleme çubuğu için."""
+    counts = await run_in_threadpool(db.count_by_status)
+    pending = counts.get("pending", 0)
+    done = counts.get("done", 0)
+    failed = counts.get("failed", 0)
+    working = 1 if _worker(request).is_busy() else 0
+    return QueueSummary(
+        pending=pending,
+        working=working,
+        done=done,
+        failed=failed,
+        total=pending + done + failed,
+    )
 
 
 @app.post("/api/log/{entry_id}/retry", response_model=Entry, status_code=status.HTTP_202_ACCEPTED)

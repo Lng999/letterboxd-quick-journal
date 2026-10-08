@@ -120,6 +120,45 @@ def insert_entry(req: LogRequest) -> Entry:
     return _row_to_entry(row)
 
 
+def insert_entries(reqs: list[LogRequest]) -> list[Entry]:
+    """Birden çok kaydı TEK transaction içinde `pending` olarak ekler, eklenme sırasında döndürür.
+
+    Toplu ekleme (POST /api/log/batch) için: ya hepsi yazılır ya hiçbiri (atomik); id'ler artan sırada.
+    """
+    if not reqs:
+        return []
+    now = _now()
+    with _lock, _connect() as conn:
+        ids: list[int] = []
+        for req in reqs:
+            cur = conn.execute(
+                """
+                INSERT INTO entries (tmdb_id, title, year, poster_path, watched_date, rating,
+                                     liked, rewatch, review, status, error, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
+                """,
+                (
+                    req.tmdb_id,
+                    req.title,
+                    req.year,
+                    req.poster_path,
+                    req.watched_date.isoformat(),
+                    req.rating,
+                    int(req.liked),
+                    int(req.rewatch),
+                    req.review,
+                    now,
+                    now,
+                ),
+            )
+            ids.append(cur.lastrowid)
+        placeholders = ", ".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT * FROM entries WHERE id IN ({placeholders}) ORDER BY id ASC", ids
+        ).fetchall()
+    return [_row_to_entry(r) for r in rows]
+
+
 def get_entry(entry_id: int) -> Entry | None:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
