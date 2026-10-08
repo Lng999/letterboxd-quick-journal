@@ -247,8 +247,11 @@ async def movie_detail(request: Request, tmdb_id: int) -> MovieDetail:
 @app.post("/api/log", response_model=Entry, status_code=status.HTTP_201_CREATED)
 async def create_log(request: Request, req: LogRequest) -> Entry:
     # Faz 2: SQLite'a "pending" yazılır, işçi kuyruğuna eklenir, HEMEN döner.
-    entry = await run_in_threadpool(db.insert_entry, req)
-    _worker(request).enqueue(entry.id)
+    # submit_lock: ekleme+kuyruğa alma atomik → eşzamanlı isteklerde id sırası == kuyruk sırası.
+    worker = _worker(request)
+    async with worker.submit_lock:
+        entry = await run_in_threadpool(db.insert_entry, req)
+        worker.enqueue(entry.id)
     return entry
 
 
@@ -259,10 +262,12 @@ async def create_log_batch(request: Request, req: BatchLogRequest) -> BatchLogRe
     Worker bunları mevcut SIRALI mantıkla tek tek işler (tek tarayıcı, işler arası nazik bekleme).
     İlerleme: istemci her id'yi /api/log/{id} ile veya /api/queue özetiyle yoklayabilir.
     """
-    entries = await run_in_threadpool(db.insert_entries, req.entries)
     worker = _worker(request)
-    for entry in entries:  # eklenme (id artan) sırasında kuyruğa al → worker aynı sırada işler
-        worker.enqueue(entry.id)
+    # submit_lock: diğer eklemelerle araya girmeyi önler → id artan sırası == kuyruk sırası.
+    async with worker.submit_lock:
+        entries = await run_in_threadpool(db.insert_entries, req.entries)
+        for entry in entries:  # eklenme (id artan) sırasında kuyruğa al → worker aynı sırada işler
+            worker.enqueue(entry.id)
     return BatchLogResponse(count=len(entries), entries=entries)
 
 

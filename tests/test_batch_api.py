@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -146,6 +148,20 @@ def test_insert_entries_atomic_and_ordered(db_path):
     assert [e.id for e in created] == sorted(e.id for e in created)
     assert all(e.status == "pending" for e in created)
     assert db.insert_entries([]) == []
+
+
+def test_insert_entries_rolls_back_on_mid_batch_failure(db_path):
+    """Toplu ekleme atomik: ikinci kayıt DB'de patlarsa İLK kayıt da geri alınır (hiç satır kalmaz)."""
+    db.init_db(db_path)
+    good = LogRequest(**_entry(tmdb_id=5, title="İyi"))
+    # tmdb_id NULL → NOT NULL ihlali; ilk INSERT'ten sonra ikincide patlar.
+    bad = SimpleNamespace(
+        tmdb_id=None, title="Kötü", year=None, poster_path=None,
+        watched_date=date.today(), rating=None, liked=False, rewatch=False, review="",
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_entries([good, bad])
+    assert db.list_entries(10) == []  # rollback: tek satır bile yazılmadı
 
 
 # --- config: BATCH_DELAY_SECONDS -------------------------------------------------

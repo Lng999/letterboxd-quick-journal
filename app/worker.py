@@ -91,6 +91,9 @@ class LogWorker:
         self.stop_grace = stop_grace
         self.queue: asyncio.Queue[int] = asyncio.Queue()
         self.lock = asyncio.Lock()  # tarayıcı kilidi (tek iş)
+        # DB ekleme + kuyruğa alma kritik bölgesi: eşzamanlı /api/log ve /api/log/batch istekleri
+        # arasında "id artan sırası == kuyruk sırası" garantisini korur (araya girme yok).
+        self.submit_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()  # _tracked + kuyruğa alma + retry kararları
         self._task: asyncio.Task | None = None
         self._tracked: set[int] = set()  # kuyrukta bekleyen VEYA işlenmekte olan id'ler
