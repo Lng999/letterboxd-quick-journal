@@ -202,7 +202,14 @@ sırayla günlüğüne yazdırabilirsin. Akış (arayüz):
    kalır; işlem bitince özet bildirimi çıkar. **Eklenenleri temizle** ile biten satırları atabilirsin.
 
 İşler **sıralı ve nazik** işlenir (tek tarayıcı, işler arası `BATCH_DELAY_SECONDS` beklemesi); siteye
-paralel istek atılmaz.
+paralel istek atılmaz. Durum her kayıt için `GET /api/log/{id}` ile tek tek yoklanır (geçmiş penceresi
+dışında kalıp takılmasın diye); "İşleniyor" rozeti `GET /api/queue` meşgul bilgisiyle süslenir.
+
+> **Bilinen sınır (idempotency):** "Başlat" isteği sunucuda tamamlanıp yanıtı ağda kaybolursa (ya da
+> tam o anda sayfa yenilenirse) ilgili filmler listede yeniden `idle` görünür; tekrar "Başlat"
+> denirse aynı film ikinci kez kuyruğa girebilir. Bu, tekil `POST /api/log` ile aynı davranıştır;
+> Letterboxd aynı film + aynı tarihte **yeni kayıt açmaz, mevcudu günceller**, dolayısıyla pratikte
+> mükerrer günlük oluşmaz. Emin olmak için "Son eklenenler" şeridini kontrol et.
 
 ## Test
 

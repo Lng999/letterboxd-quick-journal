@@ -146,6 +146,7 @@
       running: false, // "Başlat" ile işlem sürüyor mu
       pollTimer: null,
       pollStartedAt: 0,
+      pollGen: 0, // yoklama nesli: eski (uçuştaki) yanıtları yok saymak için
     },
   };
 
@@ -278,6 +279,7 @@
       requestJson(`/api/log/${encodeURIComponent(id)}/retry`, { method: 'POST', signal }),
     history: (limit) => requestJson(`/api/history?limit=${encodeURIComponent(limit)}`),
     status: () => requestJson('/api/status'),
+    queue: (signal) => requestJson('/api/queue', { signal }),
     batchLog: (entries) =>
       requestJson('/api/log/batch', {
         method: 'POST',
@@ -1502,7 +1504,13 @@
   }
 
   function normalizeBatchItem(it) {
-    const status = ['queued', 'working', 'done', 'failed'].includes(it.status) ? it.status : 'idle';
+    let status = ['queued', 'working', 'done', 'failed'].includes(it.status) ? it.status : 'idle';
+    const entryId = Number.isFinite(Number(it.entryId)) ? Number(it.entryId) : null;
+    // Sayfa yenilenince "İşleniyor" belirsizdir → "Sırada"ya çek; done/failed korunur.
+    if (status === 'working') status = 'queued';
+    // entryId'siz "queued"/"working" = kuyruğa hiç gönderilmemiş (örn. POST yanıtı gelmeden reload):
+    // kilitli-ama-takılı kalmasın diye tekrar düzenlenebilir "idle"a çek. (codex P2)
+    if ((status === 'queued' || status === 'working') && entryId == null) status = 'idle';
     return {
       key: it.key || genBatchKey(),
       tmdb_id: Number(it.tmdb_id),
@@ -1515,9 +1523,8 @@
       liked: Boolean(it.liked),
       rewatch: Boolean(it.rewatch),
       review: typeof it.review === 'string' ? it.review : '',
-      // Sayfa yenilenince "İşleniyor" belirsizdir → "Sırada"ya çek; done/failed korunur.
-      status: status === 'working' ? 'queued' : status,
-      entryId: Number.isFinite(Number(it.entryId)) ? Number(it.entryId) : null,
+      status,
+      entryId,
       error: it.error || null,
     };
   }
@@ -1685,9 +1692,38 @@
     els.batchClear.disabled = running;
     els.batchClearDone.hidden = stats.done === 0;
 
+    // Yeniden çizim odağı/caret'i bozmasın: düzenlenen alanı (data-focus-key) ve seçim konumunu koru.
+    // (codex P2: işlem sürerken eklenen idle satırda not yazarken odak kaybı.)
+    const active = document.activeElement;
+    let restore = null;
+    if (active && els.batchList.contains(active) && active.dataset && active.dataset.focusKey) {
+      restore = { key: active.dataset.focusKey, start: null, end: null };
+      try {
+        restore.start = active.selectionStart;
+        restore.end = active.selectionEnd;
+      } catch (_err) {
+        /* date/select gibi alanlarda selection yok — yok say */
+      }
+    }
+
     const fragment = document.createDocumentFragment();
     items.forEach((item) => fragment.appendChild(createBatchRow(item)));
     els.batchList.replaceChildren(fragment);
+
+    if (restore) {
+      const safeKey = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(restore.key) : restore.key;
+      const target = els.batchList.querySelector(`[data-focus-key="${safeKey}"]`);
+      if (target && !target.disabled) {
+        target.focus({ preventScroll: true });
+        if (restore.start != null) {
+          try {
+            target.setSelectionRange(restore.start, restore.end);
+          } catch (_err) {
+            /* seçim desteklemeyen alan — yok say */
+          }
+        }
+      }
+    }
   }
 
   function createBatchRow(item) {
@@ -1726,6 +1762,7 @@
     date.value = item.watched_date;
     date.max = todayLocalIso();
     date.disabled = locked;
+    date.dataset.focusKey = `date-${item.key}`;
     date.setAttribute('aria-label', `${item.title} izleme tarihi`);
     date.addEventListener('change', () => {
       if (date.value && date.value <= todayLocalIso()) patchBatchItem(item.key, { watched_date: date.value });
@@ -1736,6 +1773,7 @@
     const rating = document.createElement('select');
     rating.className = 'batch-control-rating';
     rating.disabled = locked;
+    rating.dataset.focusKey = `rating-${item.key}`;
     rating.setAttribute('aria-label', `${item.title} puanı`);
     RATING_OPTIONS.forEach((opt) => {
       const o = document.createElement('option');
@@ -1764,6 +1802,7 @@
     review.maxLength = 10000;
     review.placeholder = 'Not (isteğe bağlı)';
     review.disabled = locked;
+    review.dataset.focusKey = `review-${item.key}`;
     review.setAttribute('aria-label', `${item.title} notu`);
     review.addEventListener('input', () => patchBatchItem(item.key, { review: review.value }));
     body.appendChild(review);
@@ -1854,6 +1893,13 @@
       review: it.review || '',
     }));
 
+    // Katılımcıları POST'tan ÖNCE kilitle (işlem sürerken alanları değiştirip gönderilmemiş değer
+    // göstermesinler — codex P2). entryId henüz yok → yoklanmaz. localStorage'a YAZMA: yanıt gelmeden
+    // reload olursa idle kalsınlar (normalizeBatchItem entryId'siz queued'ı idle'a geri alır).
+    participants.forEach((it) => {
+      it.status = 'queued';
+      it.error = null;
+    });
     state.batch.running = true;
     renderBatch();
 
@@ -1861,13 +1907,16 @@
     try {
       result = await api.batchLog(entries);
     } catch (err) {
+      participants.forEach((it) => {
+        it.status = 'idle';
+      });
       state.batch.running = false;
       renderBatch();
       showToast(err.message || NETWORK_ERROR_MESSAGE, { variant: 'error', duration: 0 });
       return;
     }
 
-    const created = (result && Array.isArray(result.entries) ? result.entries : []);
+    const created = result && Array.isArray(result.entries) ? result.entries : [];
     // Yanıt, gönderim (id artan) sırasındadır → participant[i] ↔ created[i].
     participants.forEach((it, i) => {
       const entry = created[i];
@@ -1875,6 +1924,10 @@
         it.entryId = entry.id;
         it.status = 'queued';
         it.error = null;
+      } else {
+        // beklenmedik eksik yanıt: kullanıcı kaybolmasın, hata + tekrar dene imkânı kalsın
+        it.status = 'failed';
+        it.error = 'Kuyruğa alınamadı; tekrar dene.';
       }
     });
     saveBatch();
@@ -1883,72 +1936,85 @@
     startBatchPoll();
   }
 
+  /** Yoklamayı durdurur ve nesli ilerletir → uçuştaki eski yanıtlar yok sayılır (codex P2 yarış). */
   function stopBatchPoll() {
     clearTimeout(state.batch.pollTimer);
     state.batch.pollTimer = null;
+    state.batch.pollGen += 1;
   }
 
   function startBatchPoll() {
     stopBatchPoll();
     state.batch.pollStartedAt = Date.now();
-    runBatchPoll();
+    runBatchPoll(state.batch.pollGen);
   }
 
-  function scheduleBatchPoll() {
-    stopBatchPoll();
-    state.batch.pollTimer = setTimeout(runBatchPoll, BATCH_POLL_INTERVAL_MS);
+  function scheduleBatchPoll(gen) {
+    clearTimeout(state.batch.pollTimer);
+    state.batch.pollTimer = setTimeout(() => runBatchPoll(gen), BATCH_POLL_INTERVAL_MS);
   }
 
-  async function runBatchPoll() {
-    const active = state.batch.items.filter(
+  function batchActiveItems() {
+    return state.batch.items.filter(
       (it) => it.entryId != null && (it.status === 'queued' || it.status === 'working'),
     );
+  }
+
+  async function runBatchPoll(gen) {
+    if (gen !== state.batch.pollGen) return; // iptal edilmiş nesil
+    const active = batchActiveItems();
     if (!active.length) {
       finishBatchRun();
       return;
     }
     if (Date.now() - state.batch.pollStartedAt > BATCH_POLL_TIMEOUT_MS) {
       state.batch.running = false;
+      stopBatchPoll();
       renderBatch();
       showToast('Toplu durum alınamadı; geçmiş şeridine bak.', {
         variant: 'warning',
         duration: TOAST_WARNING_MS,
       });
-      stopBatchPoll();
       return;
     }
+    // Her aktif kaydı ID'siyle doğrudan yokla (history penceresi dışında kalmasın — codex P2).
+    // /api/queue yalnızca "işçi meşgul mü" bilgisi için (hangi satırın "İşleniyor" olduğunu süsler).
     try {
-      const data = await api.history(100);
-      const byId = new Map((Array.isArray(data) ? data : []).map((e) => [e.id, e]));
-      applyBatchStatuses(byId);
+      const [queue, ...entries] = await Promise.all([
+        api.queue().catch(() => null),
+        ...active.map((it) =>
+          api.getLog(it.entryId, timeoutSignal(REQUEST_TIMEOUT_MS)).catch(() => null),
+        ),
+      ]);
+      if (gen !== state.batch.pollGen) return; // yanıt beklerken nesil değişti (retry/stop) → yok say
+      const byId = new Map();
+      entries.forEach((e) => {
+        if (e && e.id != null) byId.set(e.id, e);
+      });
+      applyBatchStatuses(byId, Boolean(queue && queue.working));
     } catch (_err) {
-      // geçici hata — sonraki turda yeniden dene
+      if (gen !== state.batch.pollGen) return;
     }
     renderBatch();
 
-    const stillActive = state.batch.items.some(
-      (it) => it.entryId != null && (it.status === 'queued' || it.status === 'working'),
-    );
-    if (stillActive) scheduleBatchPoll();
+    if (batchActiveItems().length) scheduleBatchPoll(gen);
     else finishBatchRun();
   }
 
-  /** history yanıtından durumları uygular; en öndeki (en küçük entryId) bekleyeni "işleniyor" işaretler. */
-  function applyBatchStatuses(byId) {
-    const active = state.batch.items
-      .filter((it) => it.entryId != null && (it.status === 'queued' || it.status === 'working'))
-      .sort((a, b) => a.entryId - b.entryId);
+  /** Kayıt durumlarını uygular; işçi meşgulse en öndeki (en küçük entryId) bekleyeni "işleniyor" yapar. */
+  function applyBatchStatuses(byId, workerBusy) {
+    const active = batchActiveItems().sort((a, b) => a.entryId - b.entryId);
     let frontMarked = false;
     active.forEach((it) => {
       const entry = byId.get(it.entryId);
-      if (!entry) return;
+      if (!entry) return; // bu tur alınamadı → mevcut durumu koru
       if (entry.status === 'done') {
         it.status = 'done';
         it.error = null;
       } else if (entry.status === 'failed') {
         it.status = 'failed';
         it.error = entry.error || "Letterboxd'a eklenemedi.";
-      } else if (!frontMarked) {
+      } else if (workerBusy && !frontMarked) {
         it.status = 'working';
         frontMarked = true;
       } else {
@@ -1980,6 +2046,8 @@
   async function retryBatchItem(key) {
     const item = findBatchItem(key);
     if (!item || item.entryId == null || item.status === 'queued' || item.status === 'working') return;
+    // Uçuştaki eski yoklamayı iptal et: eski 'failed' yanıtı bu retry'nin 'queued'ını ezmesin (codex P2).
+    stopBatchPoll();
     item.status = 'queued';
     item.error = null;
     state.batch.running = true;
