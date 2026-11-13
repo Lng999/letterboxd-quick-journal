@@ -124,3 +124,15 @@ def test_db_helpers_status_exportable_duplicate(db_path):
     dup = db.find_duplicate(278, date.today())
     assert dup is not None and dup.id == a.id
     assert db.find_duplicate(278, "1990-01-01") is None
+
+
+def test_out_of_range_integers_are_422_or_404_not_500(client):
+    # SQLite INTEGER 64 bit: daha büyük sayılar önceden sqlite3 OverflowError → 500 veriyordu.
+    huge = 10**20
+    resp = client.post("/api/log", json=_payload(tmdb_id=huge))
+    assert resp.status_code == 422 and "TMDB id" in resp.json()["detail"]
+    resp = client.post("/api/log", json=_payload(year=huge))
+    assert resp.status_code == 422 and "Yıl" in resp.json()["detail"]
+    assert client.get(f"/api/log/{huge}").status_code == 404
+    assert client.post(f"/api/log/{huge}/retry").status_code == 404
+    assert client.get("/api/log/0").status_code == 404

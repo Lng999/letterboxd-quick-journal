@@ -30,6 +30,7 @@ from .models import (
     Entry,
     LogRequest,
     MovieDetail,
+    SQLITE_MAX_INT,
     QueueSummary,
     SearchResult,
     StatusResponse,
@@ -223,6 +224,11 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     )
 
 
+def _valid_entry_id(entry_id: int) -> bool:
+    """SQLite'ın saklayabileceği aralıkta mı (dışı → sqlite3 OverflowError yerine 404)."""
+    return 0 < entry_id <= SQLITE_MAX_INT
+
+
 def _tmdb(request: Request) -> TMDBClient:
     return request.app.state.tmdb
 
@@ -318,6 +324,8 @@ async def queue_summary(request: Request) -> QueueSummary:
 
 @app.post("/api/log/{entry_id}/retry", response_model=Entry, status_code=status.HTTP_202_ACCEPTED)
 async def retry_log(request: Request, entry_id: int) -> Entry:
+    if not _valid_entry_id(entry_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Kayıt bulunamadı.")
     # Kontrol + DB güncelleme + kuyruğa alma işçinin _state_lock'u altında atomik (çift kayıt önlemi).
     try:
         entry = await _worker(request).retry(entry_id)
@@ -330,7 +338,7 @@ async def retry_log(request: Request, entry_id: int) -> Entry:
 
 @app.get("/api/log/{entry_id}", response_model=Entry)
 def get_log(entry_id: int) -> Entry:
-    entry = db.get_entry(entry_id)
+    entry = db.get_entry(entry_id) if _valid_entry_id(entry_id) else None
     if entry is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Kayıt bulunamadı.")
     return entry

@@ -15,6 +15,9 @@ ENTRY_STATUSES: tuple[str, ...] = ("pending", "done", "failed")
 
 REVIEW_MAX_LENGTH = 10000
 
+# SQLite INTEGER üst sınırı: daha büyük sayılar sqlite3'te OverflowError → 500 olurdu.
+SQLITE_MAX_INT = 2**63 - 1
+
 # Tek seferde kuyruğa alınabilecek en fazla film (siteye nazik davranmak + kazara dev istek koruması).
 BATCH_MAX_ENTRIES = 50
 
@@ -58,9 +61,9 @@ class MovieDetail(BaseModel):
 class LogRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    tmdb_id: int = Field(gt=0)
+    tmdb_id: int = Field(gt=0, le=SQLITE_MAX_INT)
     title: str
-    year: int | None = None
+    year: int | None = Field(default=None, ge=1, le=9999)
     poster_path: str | None = None
     watched_date: date
     rating: float | None = None
