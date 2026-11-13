@@ -271,6 +271,7 @@ Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0
 | "Sunucu kapanırken işlem yarım kaldı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene." | Sunucu bir kayıt işlenirken durdu (veya açılışta yarım kalmış `pending` kayıt bulundu). Kayıt Letterboxd'a yazılmış OLABİLİR; otomatik yeniden denenmez. Önce Letterboxd günlüğüne bak: kayıt varsa "Tekrar dene"ye BASMA (mükerrer kayıt olur); yoksa "Tekrar dene". |
 | "Kayıt gönderildi ama sonuç doğrulanamadı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene." | Save'e basıldı ama ne Letterboxd yanıtı ne başarı mesajı zamanında görüldü. Kayıt eklenmiş olabilir; günlüğü kontrol et, kayıt varsa "Tekrar dene"ye BASMA (mükerrer kayıt), yoksa "Tekrar dene". |
 | İstek `403` "yalnızca yerel erişime açıktır" | Uygulamaya 127.0.0.1 / localhost dışından erişiliyor; tasarım gereği engellenir. |
+| İstek `403` "Başka bir siteden gelen istek reddedildi." | POST başka bir kaynaktan (Origin) geldi. Arayüzü `http://127.0.0.1:8000` ya da `http://localhost:8000` adresinden kullan. |
 
 ## Güvenlik notları
 
@@ -281,6 +282,9 @@ Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0
 - Uygulama Letterboxd şifreni hiçbir zaman istemez veya saklamaz; giriş görünür tarayıcıda elle yapılır.
 - İstemci adresi loopback (127.0.0.1 / ::1) değilse veya `Host` başlığı yerel değilse her istek 403 döner
   (yanlışlıkla 0.0.0.0'a bağlansa ve DNS rebinding denense bile).
+- Durum değiştiren istekler (POST) başka bir siteden geliyorsa (`Origin` yerel değil ya da
+  `Sec-Fetch-Site: cross-site`) 403 döner: tarayıcında açık başka bir sayfa, uygulamaya gizlice
+  kayıt ekletemez veya "Tekrar dene" tetikleyemez (CSRF).
 - Oturum dosyaları (`auth/storage_state.json`, `auth/session_meta.json`) `0600` izinle yazılır;
   çerez değerleri hiçbir loga, hata mesajına veya API yanıtına girmez. `session_meta.json` yalnızca çerez adlarını tutar.
 - `auth/` klasörü (profil, ekran görüntüleri, modal HTML'i) kişisel veri içerir; paylaşma.

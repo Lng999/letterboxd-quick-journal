@@ -129,3 +129,34 @@ def test_foreign_host_header_rejected(client):
     assert client.get("/api/history", headers={"host": "127.0.0.1:8000"}).status_code == 200
     assert client.get("/api/history", headers={"host": "localhost:8000"}).status_code == 200
     assert client.get("/api/history", headers={"host": "[::1]:8000"}).status_code == 200
+
+
+BODY = {"tmdb_id": 1, "title": "A", "watched_date": "2026-10-01"}
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "null", "http://127.0.0.1.evil.example:8000"])
+def test_cross_site_post_rejected(client, origin):
+    # CSRF: başka bir sitenin (gövdesiz) form POST'u loopback'ten gelir; Origin ile reddedilir.
+    created = client.post("/api/log", json=BODY).json()["id"]
+    main.db.update_entry_status(created, "failed", "x")
+    resp = client.post(f"/api/log/{created}/retry", headers={"origin": origin})
+    assert resp.status_code == 403
+    assert resp.json() == {"detail": "Başka bir siteden gelen istek reddedildi."}
+    assert main.db.get_entry(created).status == "failed"  # kuyruğa alınmadı
+    assert client.post("/api/log", json=BODY, headers={"origin": origin}).status_code == 403
+
+
+def test_cross_site_fetch_metadata_rejected(client):
+    resp = client.post("/api/log", json=BODY, headers={"sec-fetch-site": "cross-site"})
+    assert resp.status_code == 403
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"])
+def test_same_origin_post_allowed(client, origin):
+    headers = {"origin": origin, "sec-fetch-site": "same-origin"}
+    assert client.post("/api/log", json=BODY, headers=headers).status_code == 201
+
+
+def test_cross_site_get_still_allowed(client):
+    # Okuma uçları durum değiştirmez; yanıtı başka site zaten CORS yüzünden okuyamaz.
+    assert client.get("/api/history", headers={"origin": "https://evil.example"}).status_code == 200

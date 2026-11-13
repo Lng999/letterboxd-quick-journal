@@ -12,6 +12,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -42,6 +43,8 @@ INDEX_HTML = STATIC_DIR / "index.html"
 LIVE_CHECK_TTL = 15.0
 LIVE_LOCK_WAIT = 2.0
 LOCAL_ONLY_MESSAGE = "Bu uygulama yalnızca yerel erişime açıktır."
+CROSS_SITE_MESSAGE = "Başka bir siteden gelen istek reddedildi."
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _ALLOWED_CLIENT_NAMES = {"testclient"}  # Starlette TestClient'ın sahte istemci adı
 _ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost", "::1", "testserver"}
 
@@ -124,12 +127,37 @@ def _is_local_host_header(value: str | None) -> bool:
     return host in _ALLOWED_HOSTNAMES
 
 
+def _is_local_origin(value: str | None) -> bool:
+    """CSRF'ye karşı: Origin başlığı yoksa izin verilir; varsa yerel bir http(s) adresi olmalı.
+
+    Tarayıcılar çapraz kaynaklı POST'larda Origin'i her zaman gönderir ("null" dahil); başka bir sitenin
+    gövdesiz form POST'u (ör. /api/log/{id}/retry) loopback'ten geldiği için yalnızca bununla engellenir.
+    """
+    if value is None:
+        return True
+    try:
+        parts = urlsplit(value.strip())
+        host = parts.hostname
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and host is not None and host.lower() in _ALLOWED_HOSTNAMES
+
+
 @app.middleware("http")
 async def local_only(request: Request, call_next):
-    """İstemci 127.0.0.1 / ::1 değilse 403 (yanlışlıkla 0.0.0.0'a bağlansa bile koruma)."""
+    """İstemci 127.0.0.1 / ::1 değilse 403 (yanlışlıkla 0.0.0.0'a bağlansa bile koruma).
+
+    Durum değiştiren isteklerde (GET/HEAD/OPTIONS dışı) ayrıca başka bir siteden gelen
+    (Origin yerel değil ya da Sec-Fetch-Site: cross-site) istekler 403 alır (CSRF).
+    """
     client_host = request.client.host if request.client else None
     if not _is_local_client(client_host) or not _is_local_host_header(request.headers.get("host")):
         return JSONResponse({"detail": LOCAL_ONLY_MESSAGE}, status_code=status.HTTP_403_FORBIDDEN)
+    if request.method not in _SAFE_METHODS and (
+        not _is_local_origin(request.headers.get("origin"))
+        or request.headers.get("sec-fetch-site", "").lower() == "cross-site"
+    ):
+        return JSONResponse({"detail": CROSS_SITE_MESSAGE}, status_code=status.HTTP_403_FORBIDDEN)
     return await call_next(request)
 
 
