@@ -111,6 +111,9 @@ async def test_unexpected_error_log_is_redacted_and_truncated(db_path, caplog):
 def test_redact_helper():
     out = redact("normal\n/home/u/auth/x.json\nmy COOKIE here\nstorage_state yazıldı\nson")
     assert out.splitlines() == ["normal", "[redakte edildi]", "[redakte edildi]", "[redakte edildi]", "son"]
+    # Windows yolu (ters eğik çizgi) da gizlenmeli: profil klasörü adı çerez içermese bile.
+    win = redact("normal\nC:\\Users\\u\\proje\\auth\\brave-cdp\\Default\nson")
+    assert win.splitlines() == ["normal", "[redakte edildi]", "son"]
 
 
 def test_generic_letterboxd_error_and_unverified(worker_client, fake_lb):

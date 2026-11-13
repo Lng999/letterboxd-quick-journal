@@ -40,7 +40,8 @@ INTERRUPTED_MESSAGE = (
 )
 STOP_GRACE_SECONDS = 60.0
 _LOG_DETAIL_LIMIT = 500
-_SENSITIVE_LINE = re.compile(r"auth/|cookie|storage_state", re.IGNORECASE)
+# auth[\\/]: Windows yolları ters eğik çizgi kullanır (C:\...\auth\storage_state.json).
+_SENSITIVE_LINE = re.compile(r"auth[\\/]|cookie|storage_state", re.IGNORECASE)
 
 
 class EntryAlreadyDone(ValueError):
