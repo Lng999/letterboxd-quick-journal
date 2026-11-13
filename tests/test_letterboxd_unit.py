@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from datetime import date
@@ -114,8 +115,9 @@ async def test_save_session_files_writes_0600_and_names_only(isolated_auth):
     assert meta["username_hint"] == "mustafa"
     meta_text = (isolated_auth / "session_meta.json").read_text()
     assert "GIZLI" not in meta_text
-    for name in ("storage_state.json", "session_meta.json"):
-        assert ((isolated_auth / name).stat().st_mode & 0o777) == 0o600
+    if os.name != "nt":  # Windows'ta POSIX izin bitleri yok (os.chmod yalnızca salt-okunur bayrağı).
+        for name in ("storage_state.json", "session_meta.json"):
+            assert ((isolated_auth / name).stat().st_mode & 0o777) == 0o600
     assert lb.check_session_file(isolated_auth).ok is True
 
 

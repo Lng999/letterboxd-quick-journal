@@ -43,10 +43,12 @@ def test_start_browser_builds_command_without_launching(monkeypatch):
         sys.path.pop(0)
     args = start_browser.parse_args([])
     assert args.port == 9222
-    cmd = start_browser.build_command(args, Path("/tmp/auth/brave-cdp"), "https://letterboxd.com/sign-in/")
+    profile = Path("/tmp/auth/brave-cdp")
+    cmd = start_browser.build_command(args, profile, "https://letterboxd.com/sign-in/")
     assert cmd[0] == "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
     assert "--remote-debugging-port=9222" in cmd
-    assert "--user-data-dir=/tmp/auth/brave-cdp" in cmd
+    # str(Path): Windows'ta ayraç "\\" olur; karşılaştırma platformdan bağımsız kalsın.
+    assert f"--user-data-dir={profile}" in cmd
     assert cmd[-1] == "https://letterboxd.com/sign-in/"
     assert start_browser._port_from_cdp_url("http://localhost:9333") == 9333
     assert start_browser._port_from_cdp_url("not-a-url") == 9222
