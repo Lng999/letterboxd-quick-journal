@@ -579,3 +579,28 @@ async def test_check_session_live_cdp_browser_not_running(isolated_auth, monkeyp
     st = await client.check_session_live()
     assert st.ok is False
     assert st.detail == "Tarayıcı açık değil, python scripts/start_browser.py çalıştır."
+
+
+async def test_save_session_files_keeps_only_letterboxd_data(isolated_auth):
+    # CDP modunda context kullanıcının Brave profilidir: başka sitelerin çerez/localStorage'ı diske yazılmamalı.
+    class FakeContext:
+        async def storage_state(self):
+            return {
+                "cookies": [
+                    {"name": "sess", "value": "LB", "domain": ".letterboxd.com", "expires": 2_000_000_000},
+                    {"name": "bank", "value": "BANKA-GIZLI", "domain": ".bank.example", "expires": 2_000_000_000},
+                    {"name": "x", "value": "SAHTE-GIZLI", "domain": "notletterboxd.com", "expires": -1},
+                ],
+                "origins": [
+                    {"origin": "https://letterboxd.com", "localStorage": [{"name": "a", "value": "1"}]},
+                    {"origin": "https://mail.example", "localStorage": [{"name": "tok", "value": "POSTA-GIZLI"}]},
+                ],
+            }
+
+    await lb.save_session_files(FakeContext(), isolated_auth, "u")
+    text = (isolated_auth / "storage_state.json").read_text(encoding="utf-8")
+    for secret in ("BANKA-GIZLI", "SAHTE-GIZLI", "POSTA-GIZLI"):
+        assert secret not in text
+    state = json.loads(text)
+    assert [c["name"] for c in state["cookies"]] == ["sess"]
+    assert [o["origin"] for o in state["origins"]] == ["https://letterboxd.com"]

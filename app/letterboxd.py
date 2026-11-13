@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import selectors as S
 from .config import get_settings
@@ -142,6 +143,14 @@ def _is_letterboxd_cookie(cookie: dict[str, Any]) -> bool:
     return domain == S.COOKIE_DOMAIN_SUFFIX or domain.endswith("." + S.COOKIE_DOMAIN_SUFFIX)
 
 
+def _is_letterboxd_origin(origin: Any) -> bool:
+    try:
+        host = (urlsplit(str(origin or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == S.COOKIE_DOMAIN_SUFFIX or host.endswith("." + S.COOKIE_DOMAIN_SUFFIX)
+
+
 def _session_cookie_candidates(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
     lb = [c for c in cookies if isinstance(c, dict) and _is_letterboxd_cookie(c)]
     if S.SESSION_COOKIE_NAMES:
@@ -217,9 +226,18 @@ def _write_private(path: Path, text: str) -> None:
 
 
 async def save_session_files(context: Any, auth_dir: Path | None = None, username: str | None = None) -> dict:
-    """storage_state.json + session_meta.json yazar (0600). Dönen meta yalnızca çerez ADLARINI içerir."""
+    """storage_state.json + session_meta.json yazar (0600). Dönen meta yalnızca çerez ADLARINI içerir.
+
+    Dosyaya yalnızca letterboxd.com çerezleri/kökenleri yazılır: CDP modunda context kullanıcının Brave
+    profilidir ve storage_state() oradaki TÜM sitelerin çerezlerini + localStorage'ını döndürür. Dosyayı
+    okuyan tek yer check_session_file'dır ve o da yalnızca Letterboxd çerezlerine bakar.
+    """
     paths = auth_paths(auth_dir)
-    state = await context.storage_state()
+    raw = await context.storage_state()
+    state = {
+        "cookies": [c for c in raw.get("cookies") or [] if isinstance(c, dict) and _is_letterboxd_cookie(c)],
+        "origins": [o for o in raw.get("origins") or [] if isinstance(o, dict) and _is_letterboxd_origin(o.get("origin"))],
+    }
     _write_private(paths["storage_state"], json.dumps(state))
 
     if username is None and paths["session_meta"].is_file():

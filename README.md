@@ -287,5 +287,8 @@ Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0
   kayıt ekletemez veya "Tekrar dene" tetikleyemez (CSRF).
 - Oturum dosyaları (`auth/storage_state.json`, `auth/session_meta.json`) `0600` izinle yazılır;
   çerez değerleri hiçbir loga, hata mesajına veya API yanıtına girmez. `session_meta.json` yalnızca çerez adlarını tutar.
+  `storage_state.json` yalnızca letterboxd.com çerezlerini/kökenlerini içerir (CDP modunda Brave profilindeki
+  diğer sitelerin çerezleri diske yazılmaz). Windows'ta `0600` izni uygulanmaz (NTFS POSIX izin bitlerini
+  desteklemez); dosyalar bulundukları klasörün erişim haklarını devralır — projeyi paylaşılan bir klasöre koyma.
 - `auth/` klasörü (profil, ekran görüntüleri, modal HTML'i) kişisel veri içerir; paylaşma.
 - Otomasyon yalnızca kendi hesabında, tek tek ve insan hızına yakın çalışır (döngü/toplu istek yok).
