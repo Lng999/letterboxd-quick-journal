@@ -5,6 +5,8 @@
 - Başlangıçta DB'de kalmış `pending` kayıtlar yeniden kuyruğa ALINMAZ: önceki çalışmada Letterboxd'a
   yazılmış olabilirler (mükerrer kayıt riski) → hepsi `failed` + "yarım kaldı" mesajı.
 - Durum yazımları iptal edilemez (asyncio.shield); `stop()` aktif işi en fazla `stop_grace` sn bekler.
+  Kuyrukta bekleyip hiç gönderilmemiş kayıtlar `failed` + "gönderilmedi" olur (tekrar denemek güvenli);
+  böylece açılış kurtarması yalnızca gerçekten yarım kalmış (belirsiz) kaydı "yarım kaldı" diye işaretler.
 - `_tracked` ve kuyruğa alma kararları tek `_state_lock` altında (retry yarışı → çift kayıt önlemi).
 - Hata mesajları kullanıcıya gösterilebilir Türkçe metindir; oturum/çerez verisi içermez.
 
@@ -38,6 +40,8 @@ log = logging.getLogger("letterboxd.worker")
 INTERRUPTED_MESSAGE = (
     "Sunucu kapanırken işlem yarım kaldı. Letterboxd günlüğünü kontrol et; kayıt yoksa Tekrar dene."
 )
+# Kapanışta kuyrukta bekleyen (Letterboxd'a HİÇ gönderilmemiş) kayıtlar: tekrar denemek güvenli.
+NOT_SENT_MESSAGE = "Sunucu kapandığı için Letterboxd'a gönderilmedi. Tekrar dene ile gönderebilirsin."
 STOP_GRACE_SECONDS = 60.0
 _LOG_DETAIL_LIMIT = 500
 # auth[\\/]: Windows yolları ters eğik çizgi kullanır (C:\...\auth\storage_state.json).
@@ -102,6 +106,7 @@ class LogWorker:
         self._idle = asyncio.Event()
         self._idle.set()
         self._stopping = False
+        self._unsent: list[int] = []  # kuyruktan alınıp tarayıcıya hiç ulaşmadan bırakılan id'ler
 
     # --- yaşam döngüsü -------------------------------------------------------
 
@@ -126,6 +131,27 @@ class LogWorker:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        await self._mark_unsent()
+
+    async def _mark_unsent(self) -> None:
+        """Kapanışta hiç gönderilmemiş kayıtları `failed` + NOT_SENT_MESSAGE yapar (yalnızca hâlâ `pending` ise)."""
+        ids = list(self._unsent)
+        self._unsent.clear()
+        while True:
+            try:
+                ids.append(self.queue.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+            self.queue.task_done()
+        marked = 0
+        for entry_id in ids:
+            self._tracked.discard(entry_id)
+            entry = await asyncio.to_thread(db.get_entry, entry_id)
+            if entry is not None and entry.status == "pending":
+                await self._write_status(entry_id, "failed", NOT_SENT_MESSAGE)
+                marked += 1
+        if marked:
+            log.warning("Kapanış: kuyrukta bekleyen %d kayıt gönderilmeden 'failed' yapıldı", marked)
 
     async def drain(self, timeout: float | None = None) -> None:
         """Kuyruktaki tüm işler bitene kadar bekler (testler için)."""
@@ -188,8 +214,14 @@ class LogWorker:
             entry_id = await self.queue.get()
             self._idle.clear()
             try:
-                await self._pace()
-                if not self._stopping:
+                try:
+                    await self._pace()
+                except asyncio.CancelledError:
+                    self._unsent.append(entry_id)  # bekleme sırasında iptal: tarayıcıya hiç ulaşmadı
+                    raise
+                if self._stopping:
+                    self._unsent.append(entry_id)
+                else:
                     await self.process(entry_id)
             except asyncio.CancelledError:
                 raise

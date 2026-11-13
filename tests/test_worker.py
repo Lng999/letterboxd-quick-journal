@@ -20,7 +20,7 @@ from app.letterboxd import (
     SessionStatus,
 )
 from app.models import LogRequest
-from app.worker import INTERRUPTED_MESSAGE, EntryAlreadyDone, LogWorker, redact
+from app.worker import INTERRUPTED_MESSAGE, NOT_SENT_MESSAGE, EntryAlreadyDone, LogWorker, redact
 from tests.conftest import FakeLetterboxdClient, drain, ok_session
 
 TODAY = date.today().isoformat()
@@ -378,3 +378,48 @@ async def test_stop_when_idle_is_immediate(db_path):
     worker = LogWorker(client=FakeLetterboxdClient(), session_checker=ok_session, stop_grace=30)
     await worker.start()
     await asyncio.wait_for(worker.stop(), 1)
+
+
+async def test_stop_marks_queued_unsent_entries_safe_to_retry(db_path):
+    # Aktif iş belirsiz ("yarım kaldı"); kuyrukta bekleyenler hiç gönderilmedi → "gönderilmedi" (güvenli).
+    db.init_db(db_path)
+    client = _BlockingClient(delay=None)
+    worker = LogWorker(client=client, session_checker=ok_session, delay_range=(0.0, 0.0), stop_grace=0.05)
+    await worker.start()
+    active = db.insert_entry(LogRequest(**_payload(tmdb_id=1, title="A")))
+    queued = [db.insert_entry(LogRequest(**_payload(tmdb_id=n, title=f"F{n}"))) for n in (2, 3)]
+    already_failed = db.insert_entry(LogRequest(**_payload(tmdb_id=4, title="D")))
+    for e in (active, *queued, already_failed):
+        worker.enqueue(e.id)
+    db.update_entry_status(already_failed.id, "failed", "eski hata")  # kuyrukta ama artık pending değil
+    await asyncio.wait_for(client.started.wait(), 5)
+    await worker.stop()
+    assert db.get_entry(active.id).error == INTERRUPTED_MESSAGE
+    for e in queued:
+        got = db.get_entry(e.id)
+        assert got.status == "failed" and got.error == NOT_SENT_MESSAGE
+        assert not worker.is_tracked(e.id)
+    assert db.get_entry(already_failed.id).error == "eski hata"
+    assert worker.queue.qsize() == 0
+    assert [c.tmdb_id for c in client.calls] == []  # _BlockingClient super() çağrısına hiç ulaşmadı
+
+
+async def test_stop_during_pace_marks_entry_not_sent(db_path):
+    db.init_db(db_path)
+    fake = FakeLetterboxdClient()
+    worker = LogWorker(client=fake, session_checker=ok_session, delay_range=(30.0, 30.0), stop_grace=0.05)
+    await worker.start()
+    first = db.insert_entry(LogRequest(**_payload(tmdb_id=1, title="A")))
+    worker.enqueue(first.id)
+    await worker.drain(5)  # ilk iş beklemesiz biter; ikinci iş 30 sn bekleme (pace) içinde kalır
+    second = db.insert_entry(LogRequest(**_payload(tmdb_id=2, title="B")))
+    worker.enqueue(second.id)
+    for _ in range(50):
+        if worker.is_busy():
+            break
+        await asyncio.sleep(0.01)
+    await worker.stop()
+    assert db.get_entry(first.id).status == "done"
+    got = db.get_entry(second.id)
+    assert got.status == "failed" and got.error == NOT_SENT_MESSAGE
+    assert [c.tmdb_id for c in fake.calls] == [1]
