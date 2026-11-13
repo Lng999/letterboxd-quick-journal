@@ -19,7 +19,12 @@ Ayrıntılı tanım için `PROJECT.md`, API sözleşmesi için `CONTRACT.md`.
 
 ## Kurulum
 
-Gereken: Python 3.11+ (3.13 ile test edildi).
+Gereken: Python 3.11+ (macOS'ta 3.13, Windows 10'da 3.14 ile testler geçiyor).
+
+> **Windows:** Aşağıdaki komutlardaki `.venv/bin/…` yolları Windows'ta `.venv\Scripts\…` olur
+> (ör. `.venv\Scripts\python scripts\start_browser.py`, `.venv\Scripts\pytest`).
+> `BRAVE_PATH` varsayılanı macOS yoludur; Windows'ta `.env` içinde genellikle
+> `BRAVE_PATH=C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe` olarak ayarla.
 
 **uv ile (önerilen):**
 
@@ -55,7 +60,7 @@ cp .env.example .env
 | `TMDB_API_KEY` | **Zorunlu.** TMDB v3 API anahtarı. |
 | `LETTERBOXD_USERNAME` | Letterboxd kullanıcı adın (`/api/status` rozetinde). Şifre hiçbir yerde istenmez. |
 | `LETTERBOXD_CDP_URL` | Gerçek Brave'e CDP bağlantı adresi (varsayılan `http://localhost:9222`). Boş → eski launch yolu (fallback). |
-| `BRAVE_PATH` | Brave çalıştırılabilir yolu; `scripts/start_browser.py` bunu açar. |
+| `BRAVE_PATH` | Brave çalıştırılabilir yolu; `scripts/start_browser.py` bunu açar (varsayılan macOS yolu; Windows için yukarıdaki nota bak). |
 | `HEADLESS` | Faz 2 **fallback** tarayıcısı görünmez mi çalışsın (`true`/`false`). CDP modunda etkisizdir. |
 | `AUTH_DIR` | (İsteğe bağlı) tarayıcı profili + oturum dosyaları klasörü, varsayılan `auth` (CDP profili: `auth/brave-cdp`). |
 | `DB_PATH` | SQLite dosyası; göreli yol proje köküne göre çözülür (varsayılan `journal.db`). |
