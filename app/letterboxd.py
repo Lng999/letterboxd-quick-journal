@@ -28,6 +28,13 @@ from .models import Entry
 log = logging.getLogger("letterboxd")
 
 SESSION_EXPIRED_MESSAGE = "Oturum süresi doldu, python scripts/login.py çalıştır."
+# CDP modunda login.py (ayrı Chromium profili) işe yaramaz: giriş kullanıcının Brave penceresinde yapılır.
+CDP_SESSION_EXPIRED_MESSAGE = (
+    "Letterboxd oturumu kapalı. Brave penceresinde giriş yap (Brave kapalıysa: python scripts/start_browser.py)."
+)
+CDP_SESSION_UNVERIFIED_DETAIL = (
+    "CDP modu: oturum Brave'de tutulur ve kayıt sırasında doğrulanır (canlı kontrol için /api/status?live=1)."
+)
 FILM_NOT_FOUND_MESSAGE = "Film Letterboxd'da bulunamadı. \"Letterboxd'da aç\" bağlantısını dene."
 CLOUDFLARE_MESSAGE = "Cloudflare doğrulaması engelledi; HEADLESS=false ile dene."
 PROFILE_LOCKED_MESSAGE = "Tarayıcı profili kullanımda; sunucuyu durdurup tekrar dene."
@@ -346,6 +353,10 @@ class LetterboxdClient:
     @property
     def paths(self) -> dict[str, Path]:
         return auth_paths(self.auth_dir)
+
+    def _session_expired(self) -> SessionExpired:
+        """Moda uygun çözüm önerisiyle SessionExpired (CDP: Brave'de giriş; fallback: login.py)."""
+        return SessionExpired(CDP_SESSION_EXPIRED_MESSAGE if self.cdp_enabled else SESSION_EXPIRED_MESSAGE)
 
     # --- tarayıcı ----------------------------------------------------------
 
@@ -670,7 +681,7 @@ class LetterboxdClient:
         step_ref[0] = "oturum kontrolü"
         person = await self._person(page)
         if person is not None and not person.get("loggedIn"):
-            raise SessionExpired()
+            raise self._session_expired()
 
         # 4) Log düğmesi → modal
         step_ref[0] = "log düğmesi"
@@ -681,7 +692,7 @@ class LetterboxdClient:
                 "Letterboxd'daki 'Review or log' düğmesi bulunamadı. inspect_form.py ile seçicileri kontrol et."
             ) from None
         if await page.locator(S.USERPANEL_SIGNIN).is_visible():
-            raise SessionExpired()
+            raise self._session_expired()
         await page.locator(S.LOG_TRIGGER).first.click()
         await page.wait_for_selector(S.MODAL_SHOWN, state="visible", timeout=MODAL_TIMEOUT_MS)
         await page.wait_for_selector(S.COMPOSE_STEP, state="visible", timeout=MODAL_TIMEOUT_MS)
@@ -785,7 +796,7 @@ class LetterboxdClient:
                 await self._refresh_session_files(page)
                 return {"ok": True, "log_entry_id": str(log_entry_id), "film_slug": film_slug, "film_lid": film_lid}
             if status_code == 401:
-                raise SessionExpired()
+                raise self._session_expired()
         except PlaywrightTimeoutError:
             log.info("Kayıt yanıtı %s sn içinde yakalanamadı; başarı mesajı aranıyor", SAVE_RESPONSE_TIMEOUT_MS // 1000)
 
@@ -833,7 +844,7 @@ class LetterboxdClient:
         if person is None:
             return SessionStatus(False, None, "Giriş durumu okunamadı (window.person yok).")
         if not person.get("loggedIn"):
-            return SessionStatus(False, None, SESSION_EXPIRED_MESSAGE)
+            return SessionStatus(False, None, str(self._session_expired()))
         return SessionStatus(True, person.get("username") or None, None)
 
 

@@ -604,3 +604,27 @@ async def test_save_session_files_keeps_only_letterboxd_data(isolated_auth):
     state = json.loads(text)
     assert [c["name"] for c in state["cookies"]] == ["sess"]
     assert [o["origin"] for o in state["origins"]] == ["https://letterboxd.com"]
+
+
+async def test_check_session_live_cdp_logged_out_points_to_brave(isolated_auth, monkeypatch):
+    # CDP modunda login.py ayrı bir Chromium profili açar; Brave'deki oturumu düzeltmez → doğru yönlendirme.
+    class LoggedOutContext(_FakeCDPContext):
+        async def new_page(self):
+            page = _FakeLivePage(person={"loggedIn": False})
+            self.new_pages.append(page)
+            return page
+
+    pw = _FakePW(_FakeChromium(browser=_FakeCDPBrowser([LoggedOutContext()])))
+    monkeypatch.setattr("playwright.async_api.async_playwright", lambda: _FakeAsyncPlaywrightCM(pw))
+    client = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    st = await client.check_session_live()
+    assert st.ok is False and st.detail == lb.CDP_SESSION_EXPIRED_MESSAGE
+    assert "login.py" not in st.detail and "Brave" in st.detail
+
+
+def test_session_expired_message_depends_on_mode(isolated_auth):
+    cdp = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="http://localhost:9222")
+    fallback = lb.LetterboxdClient(auth_dir=isolated_auth, cdp_url="")
+    assert str(cdp._session_expired()) == lb.CDP_SESSION_EXPIRED_MESSAGE
+    assert str(fallback._session_expired()) == "Oturum süresi doldu, python scripts/login.py çalıştır."
+    assert isinstance(cdp._session_expired(), lb.SessionExpired)

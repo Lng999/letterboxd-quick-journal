@@ -160,3 +160,25 @@ def test_same_origin_post_allowed(client, origin):
 def test_cross_site_get_still_allowed(client):
     # Okuma uçları durum değiştirmez; yanıtı başka site zaten CORS yüzünden okuyamaz.
     assert client.get("/api/history", headers={"origin": "https://evil.example"}).status_code == 200
+
+
+def test_status_cdp_mode_without_session_file_does_not_point_to_login(monkeypatch, db_path, tmdb_mock):
+    # CDP (önerilen) modunda oturum dosyası yoktur; "login.py çalıştır" yanlış yönlendirirdi.
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "http://localhost:9222")
+    monkeypatch.setenv("TMDB_API_KEY", "test")
+    tmdb_mock.get("/configuration").mock(return_value=httpx.Response(200, json={}))
+    with TestClient(main.app) as c:
+        data = c.get("/api/status").json()
+    assert data["letterboxd_ok"] is True
+    assert data["letterboxd_detail"] == main.CDP_SESSION_UNVERIFIED_DETAIL
+    assert "login.py" not in data["letterboxd_detail"]
+
+
+def test_status_cdp_mode_keeps_valid_session_file_result(monkeypatch, db_path, tmdb_mock, isolated_auth):
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "http://localhost:9222")
+    monkeypatch.setenv("TMDB_API_KEY", "test")
+    tmdb_mock.get("/configuration").mock(return_value=httpx.Response(200, json={}))
+    write_fake_session(isolated_auth, username="dosyadan")
+    with TestClient(main.app) as c:
+        data = c.get("/api/status").json()
+    assert data["letterboxd_ok"] is True and data["letterboxd_username"] == "dosyadan"

@@ -262,6 +262,8 @@ Ayrıntılar ve JSON örnekleri: `CONTRACT.md`. Etkileşimli belge: http://127.0
 | `Address already in use` | Port dolu. `.env` içinde `PORT` değiştir veya `--port 8001` ile başlat. |
 | `ModuleNotFoundError: app` | Komutu proje kök klasöründen çalıştır. |
 | "Oturum süresi doldu, python scripts/login.py çalıştır." | Oturum dosyası yok/süresi geçmiş ya da Letterboxd girişsiz gösterdi. Sunucuyu durdur, `login.py` çalıştır, sonra kaydı "Tekrar dene". |
+| "Letterboxd oturumu kapalı. Brave penceresinde giriş yap …" | CDP modu: Brave'deki Letterboxd oturumu kapalı. CDP penceresinde giriş yap (Brave kapalıysa `scripts/start_browser.py`), sonra kaydı "Tekrar dene". `login.py` bu modda işe yaramaz (ayrı Chromium profili kullanır). |
+| Durum rozetinde "CDP modu: oturum Brave'de tutulur …" | Bilgi amaçlı: CDP modunda oturum dosyası doğruluk kaynağı değildir; giriş her kayıtta film sayfasında doğrulanır. Canlı kontrol: `GET /api/status?live=1`. |
 | "Tarayıcı profili kullanımda; sunucuyu durdurup tekrar dene." | `auth/chromium-profile/` başka süreçte açık (sunucu, `login.py` veya `inspect_form.py`). Diğerini kapat. Çökme sonrası kalırsa `auth/chromium-profile/Singleton*` dosyalarını sil. |
 | "Cloudflare doğrulaması engelledi; HEADLESS=false ile dene." | `.env` → `HEADLESS=false`; gerekirse `login.py` ile doğrulamayı görünür tarayıcıda geç. |
 | "Film Letterboxd'da bulunamadı…" | TMDB id Letterboxd'da yok. Kayıttaki "Letterboxd'da aç" bağlantısıyla elle ekle veya CSV ile içe aktar. |

@@ -23,7 +23,12 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .config import REPO_ROOT, Settings, get_settings
 from .export import build_csv
-from .letterboxd import SessionStatus, check_session_file, check_session_live
+from .letterboxd import (
+    CDP_SESSION_UNVERIFIED_DETAIL,
+    SessionStatus,
+    check_session_file,
+    check_session_live,
+)
 from .models import (
     BatchLogRequest,
     BatchLogResponse,
@@ -388,6 +393,10 @@ async def api_status(request: Request, live: bool = Query(False)) -> StatusRespo
     tmdb_ok, tmdb_detail = await _tmdb(request).ping()
 
     session = await run_in_threadpool(check_session_file, current.auth_dir)
+    if not session.ok and current.cdp_enabled:
+        # CDP modunda oturum dosyası doğruluk kaynağı değildir (işçi geçidi de dosyaya bakmaz, bkz.
+        # build_worker); "login.py çalıştır" demek yanlış yönlendirir. İşçiyle aynı varsayım + açıklama.
+        session = SessionStatus(True, session.username, CDP_SESSION_UNVERIFIED_DETAIL)
     lb_ok, lb_detail, lb_user = session.ok, session.detail, session.username
     if live:
         live_status = await _live_session(request)

@@ -63,6 +63,8 @@ created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 ## POST /api/log (Faz 2 davranışı)
 SQLite'a `pending` yazar, kaydı `LogWorker` kuyruğuna ekler ve HEMEN 201 Entry döner. İşçi arka planda sırayla (aynı anda tek tarayıcı işi, işler arası 2-4 sn bekleme) Letterboxd'a yazar; bitince `status` → `done` veya `failed` + `error` (Türkçe, kullanıcıya gösterilebilir). Oturum yoksa/düşmüşse error metni tam olarak:
 `Oturum süresi doldu, python scripts/login.py çalıştır.`
+(CDP modunda — `LETTERBOXD_CDP_URL` dolu — `login.py` işe yaramadığından metin:
+`Letterboxd oturumu kapalı. Brave penceresinde giriş yap (Brave kapalıysa: python scripts/start_browser.py).`)
 TMDB id Letterboxd'da yoksa: `Film Letterboxd'da bulunamadı. "Letterboxd'da aç" bağlantısını dene.`
 Frontend: 201 sonrası `GET /api/log/{id}` ile 1.5 sn aralıkla yoklar (en fazla 120 sn), `done` → yeşil toast, `failed` → kırmızı toast + error. Yoklama sürerken de yeni film aranabilir (modal kapanır, durum toast/geçmiş şeridinde izlenir).
 
@@ -80,6 +82,7 @@ Frontend: 201 sonrası `GET /api/log/{id}` ile 1.5 sn aralıkla yoklar (en fazla
 ```
 - tmdb_ok: anahtar var VE `/configuration` çağrısı 200 (10 sn önbellek; başarısızsa tmdb_detail Türkçe açıklama).
 - letterboxd_ok: `auth/storage_state.json` var VE içinde letterboxd.com oturum çerezi var VE çerez süresi dolmamış (dosya tabanlı hızlı kontrol; canlı sayfa isteği YAPILMAZ — siteye yük bindirmemek için). `?live=1` verilirse işçi kilidi altında tek bir hafif Playwright kontrolü yapılır (giriş yapılmış mı), 15 sn önbellek.
+- CDP modunda dosya kontrolü başarısızsa `letterboxd_ok=true` + `letterboxd_detail="CDP modu: oturum Brave'de tutulur ve kayıt sırasında doğrulanır (canlı kontrol için /api/status?live=1)."` döner (işçinin oturum geçidiyle aynı varsayım; asıl kontrol film sayfasında yapılır).
 - letterboxd_username: `.env`'den.
 
 ## GET /api/history?limit=20  (değişmedi) — frontend "Son eklenenler" şeridinde kullanır: küçük poster (`poster_url` w185), title, watched_date, status ikonu (pending ⏳ / done ✓ yeşil / failed ✕ kırmızı + error tooltip), failed için "Tekrar dene" butonu → POST retry. Şerit sayfa açılışında ve her kayıt/yoklama değişiminde yenilenir. Üst köşede durum göstergesi: `/api/status` → TMDB ve Letterboxd rozetleri (yeşil/kırmızı, detail tooltip) + "CSV indir" bağlantısı (`/api/export.csv`), failed/pending sayısı 0 ise bağlantı soluk.

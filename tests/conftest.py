@@ -62,6 +62,9 @@ def isolated_auth(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTH_DIR", str(auth))
     monkeypatch.setenv("LETTERBOXD_USERNAME", "")
     monkeypatch.setenv("HEADLESS", "true")
+    # Varsayılan: dosya tabanlı (fallback) oturum modu. CDP davranışını test edenler bunu açıkça ayarlar;
+    # böylece geliştiricinin .env'indeki LETTERBOXD_CDP_URL de testlere sızmaz.
+    monkeypatch.setenv("LETTERBOXD_CDP_URL", "")
     return auth
 
 
