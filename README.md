@@ -19,7 +19,7 @@ Ayrıntılı tanım için `PROJECT.md`, API sözleşmesi için `CONTRACT.md`.
 
 ## Kurulum
 
-Gereken: Python 3.11+ (macOS'ta 3.13, Windows 10'da 3.14 ile testler geçiyor).
+Gereken: Python 3.11+ (3.13 ile test edildi; Windows 10 + Python 3.14 ile de testler geçiyor).
 
 > **Windows:** Aşağıdaki komutlardaki `.venv/bin/…` yolları Windows'ta `.venv\Scripts\…` olur
 > (ör. `.venv\Scripts\python scripts\start_browser.py`, `.venv\Scripts\pytest`).
