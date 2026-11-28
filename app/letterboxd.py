@@ -414,7 +414,7 @@ class LetterboxdClient:
             try:
                 contexts = browser.contexts
                 context = contexts[0] if contexts else await browser.new_context()
-                page = await context.new_page()
+                page = await self._open_background_page(browser, context)
                 yield page
             finally:
                 if page is not None:
@@ -438,6 +438,21 @@ class LetterboxdClient:
                     await context.close()
                 except Exception:
                     pass
+
+    @staticmethod
+    async def _open_background_page(browser: Any, context: Any) -> Any:
+        """Otomasyon sekmesini ARKA PLANDA aç: Brave öne gelmesin, kullanıcının önüne pencere fırlamasın.
+
+        `ctx.new_page()` sekmeyi öne alıp Brave'i aktif ediyor. CDP `Target.createTarget` + `background`
+        sekmeyi odak çalmadan açar. Desteklenmezse eski yola (new_page) düşülür.
+        """
+        try:
+            cdp = await browser.new_browser_cdp_session()
+            async with context.expect_page(timeout=10_000) as info:
+                await cdp.send("Target.createTarget", {"url": "about:blank", "background": True})
+            return await info.value
+        except Exception:
+            return await context.new_page()
 
     @staticmethod
     async def _is_cloudflare(page: Any) -> bool:
